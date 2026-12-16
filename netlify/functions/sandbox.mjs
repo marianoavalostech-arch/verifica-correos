@@ -24,6 +24,8 @@
  * Endpoint: /sandbox (definido en config.path). Rate limit propio (Functions v2).
  */
 
+import { hostOf, isInternalHost } from "../lib/net-guard.mjs";
+
 const URLSCAN_SUBMIT = "https://urlscan.io/api/v1/scan/";
 const urlscanResult  = (uuid) => `https://urlscan.io/api/v1/result/${uuid}/`;
 
@@ -62,25 +64,7 @@ async function fetchWithTimeout(url, opts = {}, ms = 8000) {
 // Rechaza hosts internos/privados para no pedirle a urlscan que escanee la red
 // interna ni direcciones de loopback.
 function isPublicHttpUrl(url) {
-  let u;
-  try { u = new URL(url); } catch { return false; }
-  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (
-    host === "localhost" || host.endsWith(".localhost") ||
-    host.endsWith(".local") || host.endsWith(".internal") ||
-    (!host.includes(".") && !host.includes(":"))
-  ) return false;
-  // IPv4 literal privada / loopback / link-local
-  const m = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (m) {
-    const a = +m[1], b = +m[2];
-    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
-        (a === 100 && b >= 64 && b <= 127) || a >= 224) return false;
-  }
-  if (host === "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")) return false;
-  return true;
+  return /^https?:/i.test(url) && !isInternalHost(hostOf(url));
 }
 
 export default async function handler(req) {

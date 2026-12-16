@@ -55,7 +55,7 @@ Las URLs se verifican en cuatro pasos:
 - Suplantación via `@` en la URL (ej. `https://banco.com@sitio-malicioso.com`)
 - Acortadores de URL (bit.ly, tinyurl, etc.)
 
-**Paso 3 — Seguimiento de redirects HTTP:** el servidor sigue la cadena de redireccionamientos HTTP (302/301) de cada URL hasta 3 saltos, descubriendo el destino final aunque esté oculto detrás de múltiples intermediarios.
+**Paso 3 — Seguimiento de redirects HTTP:** el servidor sigue la cadena de redireccionamientos HTTP (302/301) de cada URL hasta 3 saltos, descubriendo el destino final aunque esté oculto detrás de múltiples intermediarios. Si no se llega al destino final (el sitio no responde, hay más saltos o se acaba el tiempo), el enlace queda "sin verificar".
 
 **Paso 4 — Verificación contra APIs:** todas las URLs (originales + destinos descubiertos) se verifican en paralelo contra:
 
@@ -67,6 +67,10 @@ Las URLs se verifican en cuatro pasos:
 | **VirusTotal** | +90 motores antivirus | Opcional (`VIRUSTOTAL_API_KEY`) |
 
 > **Nota:** desde 2025, abuse.ch exige autenticación con Auth-Key en sus APIs. La clave se obtiene gratis en [auth.abuse.ch](https://auth.abuse.ch/) y sirve para URLhaus y ThreatFox a la vez. Sin ella, esas dos fuentes se omiten.
+
+**Privacidad:** si un enlace trae un correo adentro (`?email=ana@empresa.com`, también codificado con `%40` o en base64), el navegador lo reemplaza por `usuario@example.com` antes de enviarlo a `/check` o a la captura. El servidor hace lo mismo con los saltos que descubre. El informe avisa cuando ocurre, porque una lista que busque la dirección exacta podría no reconocerla. Un nombre suelto o un código de seguimiento que no tenga forma de correo no se detecta.
+
+**Captura del destino (opcional):** con `URLSCAN_API_KEY` configurada, se puede pedir una imagen del destino final. La genera [urlscan.io](https://urlscan.io/user/signup/) en un entorno aislado y el enlace se envía como "no listado".
 
 ## Verificar dominios
 
@@ -139,6 +143,7 @@ Variables de entorno (Settings → Environment variables):
 | `ABUSECH_AUTH_KEY` | Auth-Key de abuse.ch (URLhaus + ThreatFox), gratis en [auth.abuse.ch](https://auth.abuse.ch/) | Recomendada |
 | `SPAMHAUS_DQS_KEY` | Suma Spamhaus DBL a "Verificar dominios". Su [cuenta gratuita](https://www.spamhaus.com/data-access/free-data-query-service/) exige tener un servidor de correo propio y un uso no comercial | Opcional |
 | `VIRUSTOTAL_API_KEY` | Clave de VirusTotal v3 | Opcional |
+| `URLSCAN_API_KEY` | Clave de urlscan.io para la captura del destino | Opcional |
 | `ALLOWED_ORIGIN` | Dominio permitido en CORS (ej. `https://tu-sitio.netlify.app`) | Recomendada en producción |
 
 Sin ninguna variable, el servidor solo sigue redirects HTTP (sin verificar contra listas negras); el análisis del navegador (heurística, DNS, RDAP) funciona igual.
@@ -150,12 +155,15 @@ Sin ninguna variable, el servidor solo sigue redirects HTTP (sin verificar contr
 │   ├── index.html                # UI principal
 │   ├── app.css                   # Estilos
 │   ├── app.js                    # Lógica del cliente (heurística, DNS, decodificación de redirects)
+│   ├── url-privacy.js            # Reemplaza los correos que vienen dentro de los enlaces
 │   ├── domain-core.js            # Verificar dominios: reglas y puntaje
 │   ├── domains.js                # Verificar dominios: consultas e interfaz
 │   ├── data/disposable-domains.txt # Lista de correos temporales
 │   └── file-worker.js            # Análisis local de archivos adjuntos (Web Worker)
 ├── test/                         # Pruebas automáticas (npm test)
+├── netlify/lib/net-guard.mjs     # Reglas para no visitar direcciones internas
 ├── netlify/functions/
+│   ├── sandbox.mjs               # Función serverless (captura del destino con urlscan.io)
 │   ├── domains.mjs               # Función serverless (reputación de dominios)
 │   └── check.mjs                 # Función serverless (APIs de amenazas + seguimiento de redirects HTTP)
 ├── netlify.toml                  # Configuración de Netlify (headers de seguridad)
@@ -175,7 +183,7 @@ Además del correo, la herramienta puede analizar un archivo adjunto **sin subir
 
 ## Seguridad
 
-- **Anti-SSRF:** antes de seguir redirects, el servidor valida que cada URL apunte a un host público. Se rechazan `localhost`, dominios `.local`/`.internal`, IPs privadas literales (10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, CGNAT, IPv6 ULA/link-local) y hostnames que resuelven a IPs privadas. Las URLs excluidas se reportan con veredicto `unverified` (nunca "sin amenazas"). *Riesgo residual conocido:* la validación resuelve DNS antes del fetch (ventana TOCTOU de DNS rebinding); el impacto es bajo porque el body de las respuestas nunca se devuelve al cliente.
+- **Anti-SSRF:** antes de seguir redirects, el servidor valida que cada URL apunte a un host público. Se rechazan `localhost`, dominios `.local`/`.internal`, IPs privadas literales (10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, CGNAT, IPv6 fuera del rango público y las que esconden una IPv4) y hostnames que resuelven a IPs privadas. Las URLs excluidas se reportan con veredicto `unverified` (nunca "sin amenazas"). *Riesgo residual conocido:* la validación resuelve DNS antes del fetch (ventana TOCTOU de DNS rebinding); el impacto es bajo porque el body de las respuestas nunca se devuelve al cliente.
 - **CORS + Origin:** configura `ALLOWED_ORIGIN` en producción. Con ella definida, el servidor además **rechaza con 403** cualquier petición cuyo header `Origin` no coincida (el header CORS por sí solo no impide el abuso desde scripts). Sin ella, el endpoint acepta peticiones desde cualquier origen y terceros pueden consumir tus cuotas de API.
 - **API keys:** la clave de Google Safe Browsing viaja en el header `x-goog-api-key` (no en la URL) para evitar exposición en logs.
 - **Límites de entrada:** body máximo 50 KB (el cliente recorta su payload a ~45 KB), solo URLs `http(s)` de hasta 2048 caracteres.
@@ -185,6 +193,6 @@ Además del correo, la herramienta puede analizar un archivo adjunto **sin subir
 - **Cuentas comprometidas:** si el atacante usa una cuenta legítima robada (ej. `usuario@empresa-real.com`), el dominio del remitente pasa todos los controles DNS. Detectarlo requiere acceso a las cabeceras DKIM/SPF completas del correo, que la herramienta no recibe.
 - **Redirects via JavaScript:** el seguimiento de redirects HTTP solo detecta respuestas 3xx. Redirects implementados con JavaScript o meta-refresh no son detectados por el servidor (sí podrían serlo abriendo el enlace en un navegador con VirusTotal habilitado).
 - **VirusTotal en lote:** el plan gratuito de VirusTotal permite ~4 consultas/minuto. Con muchas URLs en un correo, parte de las consultas a VT pueden fallar silenciosamente (las demás fuentes no se ven afectadas).
-- **Coincidencia exacta en GSB:** los resultados de Google Safe Browsing se asocian por URL exacta; si Google canonicaliza la URL, la coincidencia puede no atribuirse a un salto concreto de la cadena.
+- **Alertas de Google con otra escritura:** si Google devuelve la dirección escrita de otra forma, la alerta se asocia por equivalencia o por sitio. Si no se puede asociar, los enlaces quedan "sin verificar".
 - **Dominios de phishing nuevos:** un dominio registrado hace pocas horas puede no estar todavía en las bases de datos de URLhaus, ThreatFox, GSB o VirusTotal.
 - **Falsos positivos:** patrones heurísticos en inglés pueden generar avisos (WARN) en correos legítimos de marketing. El score necesita superar 50/100 para marcar DANGER, lo que requiere múltiples señales simultáneas.

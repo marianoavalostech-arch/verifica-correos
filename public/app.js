@@ -5,6 +5,9 @@
 const CHECK_ENDPOINT = "/check";
 const SANDBOX_ENDPOINT = "/sandbox";
 
+const PRIVACY_NOTE =
+  "Para proteger a la persona, los correos que había dentro de los enlaces se reemplazaron por uno inventado " +
+  "antes de verificarlos. Una lista que busque la dirección exacta podría no reconocerlos.";
 const STD_NOTE =
   "Resultado orientativo. Ninguna herramienta detecta el 100 % de las amenazas. " +
   "Un correo puede ser peligroso aunque aparezca como limpio. " +
@@ -549,7 +552,10 @@ async function analyzeUrlHeuristics(allUrls, urlResult, redirectInfo, trackerInf
   // ── Señales sin red (síncronas) ──
   for (const url of urlsToInspect) {
     const emails = extractEmbeddedEmails(url);
-    if (emails.length) {
+    if (emails.includes(UrlPrivacy.FAKE_EMAIL) || (!emails.length && UrlPrivacy.maskUrlEmails(url).masked)) {
+      // Salto del servidor con el correo ya reemplazado, o correo en base64.
+      add(url, "Email oculto dentro del enlace — típico de phishing dirigido", 35);
+    } else if (emails.length) {
       add(url, `Email incrustado en la URL (${emails[0]}) — típico de phishing dirigido`, 35);
     }
     if (looksLikeGenericShortener(url)) {
@@ -628,7 +634,10 @@ function capUrlsToPayload(urls, maxBytes = MAX_PAYLOAD_BYTES) {
  * dejaban la UI en "AVISO" sin ninguna explicación.
  */
 async function apiCheckUrls(urls, useVT = true) {
-  const capped = capUrlsToPayload(urls);
+  // PRIVACIDAD: los correos dentro de los enlaces no salen del navegador.
+  const safeByUrl = new Map(urls.map((u) => [u, UrlPrivacy.maskUrlEmails(u)]));
+  const toSend = [...new Set([...safeByUrl.values()].map((m) => m.url).filter(Boolean))];
+  const capped = capUrlsToPayload(toSend);
   const payload = capped.length === 1 ? { url: capped[0] } : { urls: capped };
   if (!useVT) payload.useVT = false;
   try {
@@ -641,9 +650,21 @@ async function apiCheckUrls(urls, useVT = true) {
     if (!resp.ok || !data || data.error) {
       return { error: data?.error || `Error del servidor (HTTP ${resp.status})` };
     }
-    if (capped.length < urls.length) {
+    if (capped.length < toSend.length) {
       data.note = (data.note || "") +
-        ` Por límite de tamaño solo se enviaron ${capped.length} de ${urls.length} URLs al servidor.`;
+        ` Por límite de tamaño solo se enviaron ${capped.length} de ${toSend.length} URLs al servidor.`;
+    }
+    // Volver a las URLs originales. Las que el servidor no revisó (por límite
+    // de cantidad o de tamaño) quedan sin verificar, nunca como limpias.
+    const byUrl = new Map((data.results || []).map((r) => [r.url, r]));
+    data.results = urls.map((url) => ({
+      ...(byUrl.get(safeByUrl.get(url).url) || { verdict: "unverified", threats: [], reason: "sources" }),
+      url,
+    }));
+    if (data.verdict === "safe" && data.results.some((r) => r.verdict !== "safe")) data.verdict = "unverified";
+    if ([...safeByUrl.values()].some((m) => m.masked)) {
+      data.privacyNote = PRIVACY_NOTE;
+      data.note = (data.note || "") + " " + PRIVACY_NOTE;
     }
     return data;
   } catch {
@@ -835,7 +856,7 @@ async function analyzeSender(raw) {
   // Consultar MX, SPF, DMARC y antigüedad en paralelo para ahorrar tiempo
   const [mx, domainAge, spf, dmarc] = await Promise.all([
     dnsHasMX(domain),
-    rdapDomainAge(domain),
+    rdapDomainAge(getDomainInfo(domain).orgDomain), // los subdominios no tienen registro propio
     dnsHasSPF(domain),
     dnsHasDMARC(domain),
   ]);
@@ -898,14 +919,21 @@ async function analyzeSender(raw) {
   }
 
   score = Math.min(score, 100);
-  const state = score >= 50 ? "danger" : score > 0 ? "warn" : "safe";
+  // Controles que no se pudieron completar: sin ellos nunca se muestra "limpio".
+  const failed = [
+    [mx, "servidor de correo (MX)"], [spf, "SPF"], [dmarc, "DMARC"], [domainAge, "antigüedad"],
+  ].filter(([value]) => value === null).map(([, name]) => name);
+  const incomplete = failed.length > 0 && score === 0;
+
+  const state = score >= 50 ? "danger" : score > 0 || incomplete ? "warn" : "safe";
   const headline =
     state === "danger" ? "Remitente muy sospechoso" :
+    incomplete         ? "Verificación incompleta" :
     state === "warn"   ? "Señales de alerta" :
                          "Sin señales de alerta";
 
   return {
-    state, email, headline, issues, score,
+    state, email, headline, issues, score, failed, incomplete,
     stats: [
       ["Local",       local],
       ["Dominio",     domain],
@@ -1521,9 +1549,9 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
   // o el servidor): nunca quedan en "safe", pero tampoco son una señal de riesgo.
   const urlUnchecked = allUrls.length > 0 && (!urlResult || (
     urlResult.verdict !== "dangerous" &&
-    urlResult.results?.some(r => r.verdict === "unverified" && r.reason === "sources")
+    urlResult.results?.some(r => r.verdict === "unverified" && r.reason !== "host")
   ));
-  const urlHostIssue = !!urlResult?.results?.some(r => r.verdict === "unverified" && r.reason !== "sources");
+  const urlHostIssue = !!urlResult?.results?.some(r => r.verdict === "unverified" && r.reason === "host");
   // Trackers, acortadores y redirects genéricos ocultan o reemplazan el destino real
   // → el banner nunca puede quedar en "safe" cuando alguno está presente.
   if (urlState === "safe" && (
@@ -1612,8 +1640,12 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
 
   const riskColor = riskScore >= 60 ? "var(--danger)" : riskScore >= 20 ? "var(--warn)" : "var(--accent)";
 
-  const onlyIncomplete = urlIncomplete &&
-    ![senderState, subjectState, bodyState].some(s => s === "warn" || s === "danger");
+  // ¿El aviso se debe solo a controles que faltaron, sin ninguna señal de riesgo?
+  const senderIncomplete = !!senderResult?.incomplete;
+  const onlyIncomplete = (urlIncomplete || senderIncomplete) &&
+    [senderIncomplete ? null : senderState, subjectState, bodyState, urlIncomplete ? null : urlState]
+      .every(s => s !== "warn" && s !== "danger");
+  const pending = [senderIncomplete && "el remitente", urlIncomplete && "los enlaces"].filter(Boolean).join(" y ");
 
   // Guardar datos del análisis para generación de informes
   lastAnalysisData = {
@@ -1641,7 +1673,7 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
   banner.innerHTML = `
     <div class="banner-top">
       <span class="banner-dot"></span>
-      <span>${onlyIncomplete ? "Verificación incompleta: faltó revisar los enlaces" : globalHeadlines[globalState]}</span>
+      <span>${onlyIncomplete ? `Verificación incompleta: faltó revisar ${pending}` : globalHeadlines[globalState]}</span>
     </div>
     <div class="risk-bar-wrap">
       <div class="risk-bar" style="width:${riskScore}%;background:${riskColor}"></div>
@@ -1700,7 +1732,7 @@ function buildSubjectSection(s) {
 }
 
 function buildSenderSection(s) {
-  const label = s.state === "danger" ? "PELIGROSO" : s.state === "warn" ? "ALERTA" : "LIMPIO";
+  const label = s.incomplete ? "INCOMPLETO" : s.state === "danger" ? "PELIGROSO" : s.state === "warn" ? "ALERTA" : "LIMPIO";
   const section = document.createElement("div");
   section.className = `result-section ${s.state}`;
   section.innerHTML = `
@@ -1725,6 +1757,10 @@ function buildSenderSection(s) {
         <ul class="issues-list">
           ${s.issues.map(i => `<li>${esc(i)}</li>`).join("")}
         </ul>` : ""}
+      ${s.failed?.length ? `
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">
+          ? No se pudo consultar: ${esc(s.failed.join(", "))}.
+        </div>` : ""}
     </div>`;
   return section;
 }
@@ -1851,7 +1887,7 @@ function buildHtmlReport(d) {
   if (d.senderResult) {
     const s = d.senderResult;
     const sc = { danger:"#dc2626", warn:"#d97706", safe:"#059669" }[s.state] || "#6b7280";
-    const sl = { danger:"PELIGROSO", warn:"ALERTA", safe:"LIMPIO" }[s.state] || s.state.toUpperCase();
+    const sl = s.incomplete ? "INCOMPLETO" : { danger:"PELIGROSO", warn:"ALERTA", safe:"LIMPIO" }[s.state] || s.state.toUpperCase();
     let bHtml = `<p style="font-family:monospace;font-size:13px;margin-bottom:12px;color:#1f2937;word-break:break-all">${esc(s.email)}</p>`;
     if (s.stats) {
       bHtml += `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px">` +
@@ -1865,8 +1901,11 @@ function buildHtmlReport(d) {
       bHtml += `<ul style="list-style:none;padding:0">` +
         s.issues.map(i => `<li style="padding:5px 0;border-bottom:1px solid #f3f4f6;font-size:13px;line-height:1.45">
           <span style="color:${sc}">▸ </span>${esc(i)}</li>`).join("") + `</ul>`;
-    } else {
+    } else if (!s.failed?.length) {
       bHtml += `<p style="font-size:13px;color:#059669">✓ Sin señales de alerta en el remitente.</p>`;
+    }
+    if (s.failed?.length) {
+      bHtml += `<p style="font-size:13px;color:#6b7280;margin-top:8px">? No se pudo consultar: ${esc(s.failed.join(", "))}.</p>`;
     }
     sectionsHtml += _buildHtmlSection("✉ Remitente", sl, sc, bHtml);
   }
@@ -1946,7 +1985,7 @@ function buildHtmlReport(d) {
       if (heurSignals.length && (cls === "url-safe" || cls === "url-unknown")) {
         verdictText = cls === "url-safe"
           ? "⚡ Limpia en listas negras, pero con señales heurísticas"
-          : "⚡ Con señales heurísticas · listas negras sin verificar";
+          : `⚡ Con señales heurísticas · ${unverifiedText(r).replace(/^\? /, "")}`;
         cls = "url-warn";
       }
       if (heurSignals.length) {
@@ -2002,7 +2041,7 @@ function buildHtmlReport(d) {
   b.push('<div style="height:7px;border-radius:4px;background:' + riskColor + ';width:' + d.riskScore + '%"></div></div>');
   b.push('<div style="font-size:12px;color:#6b7280">Riesgo estimado: ' + d.riskScore + ' / 100</div></div>');
   b.push(sectionsHtml);
-  b.push('<div class="note-txt">' + esc(STD_NOTE) + '</div>');
+  b.push('<div class="note-txt">' + esc(STD_NOTE + (d.urlResult?.privacyNote ? " " + d.urlResult.privacyNote : "")) + '</div>');
   b.push('<div class="rpt-footer">Verifica Correos — herramienta gratuita &middot; resultado orientativo</div>');
   b.push('</div></body></html>');
   return b.join("\n");
@@ -2056,7 +2095,7 @@ function buildUrlscanPlainExplanation(d) {
 
   const email = (d.submittedUrl || "").match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
   if (email) { strong++; findings.push(["Apunta a una persona/empresa concreta",
-    `El enlace lleva incrustado el correo ${email[0]}. Es un ataque dirigido: con solo abrirlo, quien está detrás confirma que esa casilla existe y está activa, lo que suele derivar en más intentos.`]); }
+    `El enlace lleva incrustado ${email[0] === UrlPrivacy.FAKE_EMAIL ? "el correo de una persona" : `el correo ${email[0]}`}. Es un ataque dirigido: con solo abrirlo, quien está detrás confirma que esa casilla existe y está activa, lo que suele derivar en más intentos.`]); }
 
   if (subHost && finHost && subHost !== finHost) { strong++; findings.push(["Oculta a dónde lleva realmente",
     `Lo que se comparte es “${subHost}”, pero en realidad redirige a “${finHost}”. Disfrazar el destino con un enlace acortado es una táctica típica para que la persona no vea el sitio real.`]); }
@@ -2247,7 +2286,7 @@ async function runSandboxScan(btn) {
   status.textContent = "Enviando al sandbox… (el análisis puede tardar ~30 s)";
 
   try {
-    const sub = await sandboxPost({ action: "submit", url });
+    const sub = await sandboxPost({ action: "submit", url: UrlPrivacy.maskUrlEmails(url).url });
     if (!sub.ok || !sub.data?.uuid) {
       status.textContent = "✕ " + (sub.data?.error || "No se pudo iniciar el escaneo.");
       btn.disabled = false; btn.style.opacity = "";
@@ -2279,7 +2318,10 @@ async function runSandboxScan(btn) {
 
 /** Explica por qué un enlace quedó sin verificar. */
 function unverifiedText(r) {
-  if (r?.verdict === "unverified" && r.reason !== "sources") {
+  if (r?.verdict === "unverified" && r.reason === "redirect") {
+    return "? Sin verificar por completo — no se pudo llegar al destino final del enlace";
+  }
+  if (r?.verdict === "unverified" && r.reason === "host") {
     return "⚠ No verificable — el sitio no responde a su nombre o es una dirección interna";
   }
   return r?.failedSources?.length
@@ -2415,7 +2457,7 @@ function buildUrlSection(urlResult, allUrls, shorteners, trackerInfo, realUrlToT
       cls = "url-safe";
       verdictText = "✓ Sin amenazas";
     } else if (r.verdict === "unverified") {
-      cls = r.reason === "sources" ? "url-unknown" : "url-warn";
+      cls = r.reason === "host" ? "url-warn" : "url-unknown";
       verdictText = unverifiedText(r);
     } else {
       cls = "url-unknown";
@@ -2429,7 +2471,7 @@ function buildUrlSection(urlResult, allUrls, shorteners, trackerInfo, realUrlToT
     if (heurSignals.length && (cls === "url-safe" || cls === "url-unknown")) {
       verdictText = cls === "url-safe"
         ? "⚡ Sin coincidencias en listas negras, pero con señales heurísticas de phishing"
-        : "⚡ Con señales heurísticas de phishing · listas negras sin verificar";
+        : `⚡ Con señales heurísticas de phishing · ${unverifiedText(r).replace(/^\? /, "")}`;
       cls = "url-warn";
     }
 

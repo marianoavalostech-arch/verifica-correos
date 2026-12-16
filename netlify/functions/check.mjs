@@ -21,6 +21,8 @@
  */
 
 import { promises as dns } from "node:dns";
+import { hostOf, isInternalHost, isPrivateIp } from "../lib/net-guard.mjs";
+import "../../public/url-privacy.js"; // define globalThis.UrlPrivacy
 
 const GSB_ENDPOINT    = "https://safebrowsing.googleapis.com/v4/threatMatches:find";
 const URLHAUS_URL     = "https://urlhaus-api.abuse.ch/v1/url/";
@@ -60,69 +62,18 @@ const VALID_URL_RE = /^https?:\/\/.{3,2048}$/;
 // usuario. Sin este filtro, una URL como http://169.254.169.254/ o
 // http://localhost:8080/ haría que la función consulte servicios internos.
 
-function isPrivateIp(ip) {
-  // IPv4
-  const m = ip.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (m) {
-    const [a, b] = [Number(m[1]), Number(m[2])];
-    if ([a, b, Number(m[3]), Number(m[4])].some((n) => n > 255)) return true; // octeto inválido → bloquear
-    return (
-      a === 0 || a === 10 || a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||   // CGNAT 100.64/10
-      (a === 169 && b === 254) ||             // link-local / metadata
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 168 || b === 0)) || // 192.168/16 y 192.0.0.0/24
-      (a === 198 && (b === 18 || b === 19)) || // benchmarking 198.18.0.0/15
-      a >= 224                                 // multicast / reservado
-    );
-  }
-  // Formas alternativas de IPv4 (decimal, octal, hex, con menos de 4 octetos,
-  // ej. "127.1", "0x7f.1", "2130706433") que algunos resolutores aceptan
-  // como loopback/privadas. Si el host parece numérico pero no es un IPv4
-  // de 4 octetos válido, lo tratamos como sospechoso y lo bloqueamos.
-  if (/^(0x[0-9a-f]+|0[0-7]*|[1-9]\d*)(\.(0x[0-9a-f]+|0[0-7]*|[1-9]\d*|0)){0,3}$/i.test(ip)) {
-    return true;
-  }
-  // IPv6 (forma normalizada de Node)
-  const v6 = ip.toLowerCase();
-  return (
-    v6 === "::1" || v6 === "::" ||
-    v6.startsWith("fe80") ||                  // link-local
-    v6.startsWith("fc") || v6.startsWith("fd") || // ULA fc00::/7
-    v6.startsWith("::ffff:127.") || v6.startsWith("::ffff:10.") ||
-    v6.startsWith("::ffff:192.168.") || v6.startsWith("::ffff:169.254.") ||
-    v6.startsWith("::ffff:192.0.0.") ||
-    v6.startsWith("::ffff:100.") ||           // CGNAT 100.64/10 (mapeado)
-    /^::ffff:172\.(1[6-9]|2\d|3[01])\./.test(v6) || // 172.16-31/12 (mapeado)
-    /^::ffff:198\.(18|19)\./.test(v6)         // benchmarking (mapeado)
-  );
-}
-
 /**
  * true si la URL apunta a un host público al que es seguro hacer fetch.
  * Rechaza hostnames internos, IPs literales privadas y nombres que
  * resuelven a IPs privadas.
  */
 async function isSafePublicUrl(url) {
-  let host;
-  try {
-    host = new URL(url).hostname.replace(/^\[|\]$/g, "");
-  } catch { return false; }
-
-  const lower = host.toLowerCase();
-  if (
-    lower === "localhost" ||
-    lower.endsWith(".localhost") ||
-    lower.endsWith(".local") ||
-    lower.endsWith(".internal") ||
-    !lower.includes(".") && !lower.includes(":")  // nombres sin punto (hosts internos)
-  ) return false;
-
-  if (isPrivateIp(lower)) return false;          // IP literal
+  const host = hostOf(url);
+  if (isInternalHost(host)) return false;
 
   // Resolver el hostname y verificar todas las IPs devueltas
   try {
-    const addrs = await dns.lookup(lower, { all: true, verbatim: true });
+    const addrs = await dns.lookup(host, { all: true, verbatim: true });
     if (addrs.length === 0) return false;
     return addrs.every((a) => !isPrivateIp(a.address));
   } catch {
@@ -339,10 +290,12 @@ async function queryVirusTotal(url, apiKey) {
  * Intenta HEAD primero (sin body); si el servidor bloquea HEAD (405/400/error)
  * o devuelve 2xx sin redirigir, reintenta con GET + redirect:"manual".
  * Con redirect:"manual" el body nunca se descarga para respuestas 3xx.
- * Devuelve { chain, unsafeUrls }: `chain` es la secuencia completa
+ * Devuelve { chain, unsafeUrls, complete }: `chain` es la secuencia completa
  * [urlOriginal, salto1, salto2, ...] (para mostrarla al usuario), y
  * `unsafeUrls` contiene los saltos que apuntan a hosts privados/internos
  * y que por tanto NO deben enviarse a las APIs externas de amenazas.
+ * `complete` es false si no se llegó a conocer el destino final (el sitio no
+ * respondió, se acabó el tiempo, hay más saltos que el máximo o un ciclo).
  */
 async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
   const BROWSER_UA =
@@ -356,11 +309,13 @@ async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
   // SEGURIDAD: nunca hacer fetch a hosts internos o IPs privadas (SSRF).
   if (!(await isSafePublicUrl(startUrl))) {
     unsafeUrls.push(startUrl);
-    return { chain, unsafeUrls };
+    return { chain, unsafeUrls, complete: false };
   }
 
-  for (let i = 0; i < maxHops; i++) {
+  // Una vuelta más que maxHops: la última solo comprueba si la cadena sigue.
+  for (let i = 0; i <= maxHops; i++) {
     let location = null;
+    let answered = false; // ¿respondió el último método probado?
 
     // Intenta HEAD; si falla (error de red), responde 405/400 o devuelve
     // 2xx sin redirigir, reintenta con GET (algunos servidores responden
@@ -370,7 +325,7 @@ async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
       // global, se devuelve la cadena parcial en lugar de exceder el
       // límite de ejecución de la función (~10 s).
       const remaining = deadline - Date.now();
-      if (remaining <= 200) return { chain, unsafeUrls };
+      if (remaining <= 200) return { chain, unsafeUrls, complete: false };
 
       const ctrl = new AbortController();
       const tid  = setTimeout(
@@ -391,6 +346,8 @@ async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
         clearTimeout(tid);
       }
 
+      answered = !!resp;
+
       if (resp && resp.status >= 300 && resp.status < 400) {
         location = resp.headers.get("location");
         break;                          // redirect encontrado
@@ -399,11 +356,14 @@ async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
       // Tras GET el bucle termina solo.
     }
 
-    if (!location) break;
+    if (!location) return { chain, unsafeUrls, complete: answered };
+    if (i === maxHops) break;            // hay más saltos de los que se siguen
     let next;
     try { next = new URL(location, current).href; } catch { break; }
-    if (chain.includes(next)) break;     // evitar ciclos
     if (!VALID_URL_RE.test(next)) break; // solo http/https
+    // PRIVACIDAD: el salto puede traer el correo de la persona (ej. un acortador).
+    next = UrlPrivacy.maskUrlEmails(next).url;
+    if (!next || chain.includes(next)) break; // demasiado largo o ciclo
     // SEGURIDAD: el salto se registra en la cadena (para mostrarlo), pero si
     // apunta a un host privado/interno no se sigue (SSRF) NI se envía a las
     // APIs externas de amenazas (se marca en `unsafeUrls`).
@@ -414,7 +374,44 @@ async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
     }
     current = next;
   }
-  return { chain, unsafeUrls };
+  return { chain, unsafeUrls, complete: false };
+}
+
+/**
+ * Forma comparable de una URL. Google puede devolver la dirección escrita de
+ * otro modo (sin fragmento, con los escapes resueltos o barras repetidas).
+ */
+function comparableUrl(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/\.+$/, "") + (u.port ? ":" + u.port : "");
+    let path = u.pathname + u.search;
+    for (let i = 0; i < 5; i++) {
+      const decoded = path.replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      if (decoded === path) break;
+      path = decoded;
+    }
+    return u.protocol + "//" + host + path.replace(/^[^?]*/, (p) => p.replace(/\/{2,}/g, "/"));
+  } catch { return url; }
+}
+
+/**
+ * Reparte las coincidencias de Google entre las URLs consultadas.
+ * Devuelve { byUrl, orphans }. Si una alerta no se puede asociar por dirección,
+ * se asigna a las URLs del mismo host; si tampoco hay, cuenta como huérfana.
+ */
+function assignGsbMatches(matches, urls) {
+  const byUrl = new Map();
+  let orphans = 0;
+  for (const m of matches) {
+    const found = m.threat?.url ?? "";
+    let targets = urls.filter((u) => u === found);
+    if (!targets.length) targets = urls.filter((u) => comparableUrl(u) === comparableUrl(found));
+    if (!targets.length) targets = urls.filter((u) => hostOf(u) && hostOf(u) === hostOf(found));
+    if (!targets.length) orphans++;
+    for (const u of targets) byUrl.set(u, [...(byUrl.get(u) || []), m.threatType]);
+  }
+  return { byUrl, orphans };
 }
 
 // --- Helper de respuesta JSON (API Response de Functions v2) ---
@@ -533,13 +530,14 @@ export default async function handler(req) {
   // url → fuentes principales que no respondieron, y cuántas sí lo hicieron.
   // VirusTotal queda aparte: es opcional y su plan gratuito falla seguido por cuota.
   const coverageByUrl = new Map();
+  const gsb = assignGsbMatches(gsbMatches || [], allCheckUrls);
+  // Una alerta de Google que no se sabe a qué URL corresponde no se descarta:
+  // se trata como si Google no hubiera respondido, para no mostrar "limpia".
+  const gsbOk = gsbMatches && gsb.orphans === 0;
   for (let i = 0; i < allCheckUrls.length; i++) {
     const u = allCheckUrls[i];
-    const gsbThreats = (gsbMatches || [])
-      .filter((m) => m.threat?.url === u)
-      .map((m) => m.threatType);
     const threats = [
-      ...gsbThreats,
+      ...(gsb.byUrl.get(u) || []),
       ...(urlhausAll[i] || []),
       ...(threatfoxAll[i] || []),
       ...(vtAll[i] || []),
@@ -549,7 +547,7 @@ export default async function handler(req) {
     const failed = [];
     let answered = vtAll[i] ? 1 : 0;
     for (const [active, name, ok] of [
-      [GSB_KEY,     "Google Safe Browsing", gsbMatches],
+      [GSB_KEY,     "Google Safe Browsing", gsbOk],
       [ABUSECH_KEY, "URLhaus",              urlhausAll[i]],
       [ABUSECH_KEY, "ThreatFox",            threatfoxAll[i]],
     ]) {
@@ -560,7 +558,7 @@ export default async function handler(req) {
   }
 
   const results = batch.map((url) => {
-    const chain   = redirectChainMap.get(url)?.chain || [url];
+    const { chain, complete } = redirectChainMap.get(url);
     const threats = [...new Set(chain.flatMap(u => threatsByUrl.get(u) || []))];
     const redirectHops = chain.slice(1);
     const reachable = chain.filter((u) => !unsafeUrlSet.has(u));
@@ -573,9 +571,10 @@ export default async function handler(req) {
     // de las APIs externas (anti-SSRF), por lo que NUNCA debe reportarse
     // como "safe" — se marca "unverified" para que la UI muestre
     // "Sin verificar" en lugar de "Sin amenazas".
+    const hostIssue = unsafeUrlSet.has(url);
     const verdict = threats.length
       ? "dangerous"
-      : unsafeUrlSet.has(url) || incomplete
+      : hostIssue || incomplete || !complete
       ? "unverified"
       : "safe";
     return {
@@ -583,7 +582,8 @@ export default async function handler(req) {
       verdict,
       threats,
       // "host": no resuelve o es interno. "sources": las listas no respondieron.
-      ...(verdict === "unverified" && { reason: unsafeUrlSet.has(url) ? "host" : "sources" }),
+      // "redirect": no se pudo llegar al destino final del enlace.
+      ...(verdict === "unverified" && { reason: hostIssue ? "host" : incomplete ? "sources" : "redirect" }),
       ...(failedSources.length > 0 && { failedSources }),
       ...(redirectHops.length > 0 && { redirectChain: redirectHops }),
     };
