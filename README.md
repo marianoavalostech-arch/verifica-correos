@@ -13,7 +13,7 @@ Análisis heurístico del dominio + consultas DNS en el navegador (sin backend):
 | Señal | Fuente | Peso |
 |---|---|---|
 | TLD sospechoso | Lista interna (60+ TLDs) | +35 |
-| Typosquatting (ej. `gmai1.com`) | Distancia Levenshtein | +60 |
+| Typosquatting (ej. `gmai1.com`) | Comparación con proveedores comunes (`domain-core.js`) | +60 |
 | Subdominios excesivos | Heurística | +20 |
 | Mezcla números/letras en dominio | Heurística | +20 |
 | Punycode / ataque de homógrafo | Heurística | +30 |
@@ -68,6 +68,36 @@ Las URLs se verifican en cuatro pasos:
 
 > **Nota:** desde 2025, abuse.ch exige autenticación con Auth-Key en sus APIs. La clave se obtiene gratis en [auth.abuse.ch](https://auth.abuse.ch/) y sirve para URLhaus y ThreatFox a la vez. Sin ella, esas dos fuentes se omiten.
 
+## Verificar dominios
+
+La pestaña **Verificar dominios** revisa uno o muchos dominios (hasta 100 por vez) sin necesidad de tener un correo. Sirve para altas de clientes o usuarios, proveedores, remitentes o cualquier lista de correos.
+
+Se puede pegar una columna de una planilla con dominios, correos o enlaces. De cada correo solo se usa lo que va después de la `@`: el nombre de la persona no sale del navegador y el servidor rechaza cualquier entrada con `@`.
+
+| Señal | Fuente | Peso |
+|---|---|---|
+| Figura en una lista negra | ThreatFox, URLhaus, Google Safe Browsing (y Spamhaus DBL, opcional) | +70 |
+| Sitio que distribuyó malware en el pasado, o legítimo vulnerado | URLhaus (y Spamhaus DBL, opcional) | +25 |
+| Correo temporal o descartable | Lista local (o su servidor de correo) | +40 |
+| Imita un dominio propio | Comparación con los dominios indicados | +50 |
+| Imita a un proveedor de correo | Comparación con proveedores comunes | +35 a +50 |
+| Caracteres especiales (punycode) | Heurística | +25 |
+| El dominio no existe | Cloudflare DoH | +50 |
+| Sin servidor de correo (MX) | Cloudflare DoH | +30 |
+| SPF con `+all` / sin SPF / sin DMARC | Cloudflare DoH | +20 / +5 / +5 |
+| Registrado hace < 30 / < 180 días | RDAP | +40 / +20 |
+| TLD muy abusado | Lista interna | +15 |
+
+**Resultados:** riesgo alto (50 o más), revisar (20 a 49), sin señales, incompleto (falló algún control) y correo público (Gmail, Outlook, etc.: se debe evaluar la cuenta, no el dominio). Una consulta fallida nunca se muestra como limpia.
+
+También agrupa los dominios que comparten un servidor de correo propio. Es un dato informativo y no suma puntaje, porque pueden compartir solo el hosting. Los resultados se descargan en CSV.
+
+La lista de correos temporales está en `public/data/disposable-domains.txt` y proviene de [disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains) (CC0). Para actualizarla, reemplaza ese archivo por `disposable_email_blocklist.conf` del proyecto original.
+
+Con listas largas, la antigüedad se consulta de a un dominio por segundo para respetar los límites de rdap.org: 100 dominios tardan unos 2 minutos.
+
+**Si una lista no responde**, el enlace queda como "sin verificar" y el informe indica qué fuente falló. Nunca se muestra como limpio. Lo mismo ocurre si no hay ninguna clave configurada.
+
 ## Ejemplo de detección: phishing de American Express
 
 Este correo no habría sido detectado con la versión anterior de la herramienta:
@@ -107,6 +137,7 @@ Variables de entorno (Settings → Environment variables):
 |---|---|---|
 | `GOOGLE_SAFE_BROWSING_KEY` | Clave de Google Safe Browsing v4 | Recomendada |
 | `ABUSECH_AUTH_KEY` | Auth-Key de abuse.ch (URLhaus + ThreatFox), gratis en [auth.abuse.ch](https://auth.abuse.ch/) | Recomendada |
+| `SPAMHAUS_DQS_KEY` | Suma Spamhaus DBL a "Verificar dominios". Su [cuenta gratuita](https://www.spamhaus.com/data-access/free-data-query-service/) exige tener un servidor de correo propio y un uso no comercial | Opcional |
 | `VIRUSTOTAL_API_KEY` | Clave de VirusTotal v3 | Opcional |
 | `ALLOWED_ORIGIN` | Dominio permitido en CORS (ej. `https://tu-sitio.netlify.app`) | Recomendada en producción |
 
@@ -119,8 +150,13 @@ Sin ninguna variable, el servidor solo sigue redirects HTTP (sin verificar contr
 │   ├── index.html                # UI principal
 │   ├── app.css                   # Estilos
 │   ├── app.js                    # Lógica del cliente (heurística, DNS, decodificación de redirects)
+│   ├── domain-core.js            # Verificar dominios: reglas y puntaje
+│   ├── domains.js                # Verificar dominios: consultas e interfaz
+│   ├── data/disposable-domains.txt # Lista de correos temporales
 │   └── file-worker.js            # Análisis local de archivos adjuntos (Web Worker)
+├── test/                         # Pruebas automáticas (npm test)
 ├── netlify/functions/
+│   ├── domains.mjs               # Función serverless (reputación de dominios)
 │   └── check.mjs                 # Función serverless (APIs de amenazas + seguimiento de redirects HTTP)
 ├── netlify.toml                  # Configuración de Netlify (headers de seguridad)
 └── .env.example                  # Variables de entorno de ejemplo

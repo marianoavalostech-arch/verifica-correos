@@ -673,3 +673,79 @@
       border-color: var(--muted);
       transform: translateY(-1px);
     }
+
+    /* ── Selector de modo ── */
+    .mode-tabs {
+      display: flex;
+      gap: 4px;
+      margin: 16px 0 18px;
+      padding: 4px;
+      background: rgba(0,0,0,.25);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+    }
+    .mode-tab {
+      flex: 1;
+      min-height: 40px;
+      padding: 8px 10px;
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      border-radius: 8px;
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color .15s, background .15s;
+    }
+    .mode-tab:hover { color: var(--text); }
+    .mode-tab[aria-selected="true"] { background: rgba(94,230,168,.12); color: var(--accent); }
+    .mode-tab:focus-visible, .domain-row summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    /* ── Resultados por dominio ── */
+    .domains-status { font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 12px; }
+    #domainsResults { margin-top: 12px; }
+    .domain-row {
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      margin-bottom: 8px;
+    }
+    .domain-row.danger { border-color: rgba(255,92,108,.3); }
+    .domain-row.warn   { border-color: rgba(255,200,87,.3); }
+    .domain-row summary {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 13px;
+      cursor: pointer;
+      list-style: none;
+    }
+    .domain-row summary::-webkit-details-marker { display: none; }
+    .domain-main { flex: 1; min-width: 0; }
+    .domain-name { font-family: var(--mono); font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+    .domain-count { font-weight: 400; font-size: 11px; color: var(--muted); }
+    .domain-why { font-size: 12px; color: var(--muted); line-height: 1.45; margin-top: 2px; }
+    .domain-row .section-badge { flex-shrink: 0; }
+    .neutral .section-badge { background: rgba(148,163,182,.15); color: var(--muted); }
+    .domain-detail { padding: 0 13px 13px; font-size: 12px; line-height: 1.55; }
+    .domain-detail ul { list-style: none; margin-bottom: 8px; }
+    .domain-detail li { padding-left: 16px; position: relative; overflow-wrap: anywhere; }
+    .domain-detail li::before { content: '·'; position: absolute; left: 4px; }
+    .domain-detail .signals { color: var(--text); }
+    .domain-detail .signals li::before { content: '⚠'; left: 0; font-size: 10px; top: 1px; color: var(--warn); }
+    .domain-detail .facts, .domain-detail .failed { color: var(--muted); }
+    .domain-detail a { color: var(--accent); }
+    .domain-group {
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 12px 13px;
+      margin-bottom: 12px;
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .domain-group strong { display: block; margin-bottom: 3px; }
+    .domain-group code { font-family: var(--mono); overflow-wrap: anywhere; }
+    @media (max-width: 420px) {
+      .card { padding: 22px 16px; }
+      .mode-tab { font-size: 12px; }
+    }

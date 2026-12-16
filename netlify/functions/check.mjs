@@ -168,6 +168,8 @@ async function mapLimit(items, limit, fn) {
 }
 
 // --- Funciones de consulta por fuente ---
+// Contrato: [] = la fuente respondió y no encontró nada.
+//           null = no se pudo consultar. Nunca se debe tratar como "limpia".
 
 async function queryGSB(urls, apiKey) {
   const ctrl = new AbortController();
@@ -179,7 +181,7 @@ async function queryGSB(urls, apiKey) {
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       signal: ctrl.signal,
       body: JSON.stringify({
-        client: { clientId: "verifica-correos", clientVersion: "1.5.0" },
+        client: { clientId: "verifica-correos", clientVersion: "1.6.0" },
         threatInfo: {
           threatTypes:      GSB_THREAT_TYPES,
           platformTypes:    ["ANY_PLATFORM"],
@@ -190,13 +192,13 @@ async function queryGSB(urls, apiKey) {
     });
     if (!resp.ok) {
       console.error("GSB error:", resp.status);
-      return [];
+      return null;
     }
     const data = await resp.json();
     return data.matches || [];
   } catch (err) {
     console.error("GSB exception:", err.message);
-    return [];
+    return null;
   } finally {
     clearTimeout(tid);
   }
@@ -204,10 +206,11 @@ async function queryGSB(urls, apiKey) {
 
 /**
  * URLhaus (abuse.ch) — base de datos abierta de URLs maliciosas.
- * Verificar query_status === "is_listed" para evitar falsos positivos.
+ * query_status: "ok" = figura en la base; "no_results" = no figura.
+ * Cualquier otro valor (clave inválida, formato…) es un fallo, no un "limpio".
  */
 async function queryUrlhaus(url, authKey) {
-  if (!authKey) return [];
+  if (!authKey) return null;
   const ctrl = new AbortController();
   const tid  = setTimeout(() => ctrl.abort(), 8000);
   try {
@@ -220,12 +223,11 @@ async function queryUrlhaus(url, authKey) {
       body:    new URLSearchParams({ url }),
       signal:  ctrl.signal,
     });
-    if (!resp.ok) return [];
+    if (!resp.ok) return null;
     const data = await resp.json();
 
-    // Solo "is_listed" confirma que la URL esta en la base de datos.
-    // Otros estados posibles: "no_results", "not_listed", "404" -> URL limpia.
-    if ((data.query_status ?? "no_results") !== "is_listed") return [];
+    if (data.query_status === "no_results") return [];
+    if (data.query_status !== "ok" && data.query_status !== "is_listed") return null;
 
     const raw = (data.threat || "malware").toLowerCase();
     const map = {
@@ -235,7 +237,7 @@ async function queryUrlhaus(url, authKey) {
     };
     return [map[raw] ?? "URLHAUS_MALWARE"];
   } catch {
-    return [];
+    return null;
   } finally {
     clearTimeout(tid);
   }
@@ -247,7 +249,7 @@ async function queryUrlhaus(url, authKey) {
  * Cubre infraestructura de C2, distribución de malware y phishing.
  */
 async function queryThreatFox(url, authKey) {
-  if (!authKey) return [];
+  if (!authKey) return null;
   let hostname;
   try {
     hostname = new URL(url).hostname;
@@ -264,12 +266,12 @@ async function queryThreatFox(url, authKey) {
       body:    JSON.stringify({ query: "search_ioc", search_term: hostname }),
       signal:  ctrl.signal,
     });
-    if (!resp.ok) return [];
+    if (!resp.ok) return null;
     const data = await resp.json();
 
-    // "no_results" significa dominio limpio en la base de datos.
-    if ((data.query_status ?? "no_results") !== "ok") return [];
-    if (!Array.isArray(data.data) || data.data.length === 0) return [];
+    // "no_result(s)" significa que el dominio no figura en la base de datos.
+    if (data.query_status === "no_result" || data.query_status === "no_results") return [];
+    if (data.query_status !== "ok" || !Array.isArray(data.data)) return null;
 
     // PRECISIÓN: search_ioc devuelve coincidencias parciales (p. ej. buscar
     // "example.com" trae IOCs que solo *mencionan* ese dominio). Para evitar
@@ -298,7 +300,7 @@ async function queryThreatFox(url, authKey) {
     const threatType = matches[0]?.threat_type ?? "";
     return [map[threatType] ?? "THREATFOX_MALWARE"];
   } catch {
-    return [];
+    return null;
   } finally {
     clearTimeout(tid);
   }
@@ -308,7 +310,7 @@ async function queryThreatFox(url, authKey) {
  * VirusTotal v3 — mas de 90 motores antivirus.
  */
 async function queryVirusTotal(url, apiKey) {
-  if (!apiKey) return [];
+  if (!apiKey) return null;
 
   const urlId = Buffer.from(url).toString("base64url");
   const ctrl  = new AbortController();
@@ -318,15 +320,15 @@ async function queryVirusTotal(url, apiKey) {
       headers: { "x-apikey": apiKey },
       signal:  ctrl.signal,
     });
-    if (resp.status === 404) return [];
-    if (!resp.ok) return [];
+    if (resp.status === 404) return null; // VirusTotal no la conoce: no dice nada
+    if (!resp.ok) return null;
     const data  = await resp.json();
     const stats = data?.data?.attributes?.last_analysis_stats ?? {};
     if ((stats.malicious  ?? 0) >= 2) return ["VIRUSTOTAL_MALICIOSO"];
     if ((stats.suspicious ?? 0) >= 3) return ["VIRUSTOTAL_SOSPECHOSO"];
     return [];
   } catch {
-    return [];
+    return null;
   } finally {
     clearTimeout(tid);
   }
@@ -520,7 +522,7 @@ export default async function handler(req) {
   const [gsbMatches, urlhausAll, threatfoxAll, vtAll] = await Promise.all([
     GSB_KEY
       ? queryGSB(allCheckUrls, GSB_KEY)
-      : Promise.resolve([]),
+      : Promise.resolve(null),
     mapLimit(allCheckUrls, EXTERNAL_API_CONCURRENCY, (u) => queryUrlhaus(u, ABUSECH_KEY)),
     mapLimit(allCheckUrls, EXTERNAL_API_CONCURRENCY, (u) => queryThreatFox(u, ABUSECH_KEY)),
     mapLimit(allCheckUrls, EXTERNAL_API_CONCURRENCY, (u) => queryVirusTotal(u, VT_KEY)),
@@ -528,9 +530,12 @@ export default async function handler(req) {
 
   // Mapa url → threats[] para búsqueda rápida en toda la cadena
   const threatsByUrl = new Map();
+  // url → fuentes principales que no respondieron, y cuántas sí lo hicieron.
+  // VirusTotal queda aparte: es opcional y su plan gratuito falla seguido por cuota.
+  const coverageByUrl = new Map();
   for (let i = 0; i < allCheckUrls.length; i++) {
     const u = allCheckUrls[i];
-    const gsbThreats = gsbMatches
+    const gsbThreats = (gsbMatches || [])
       .filter((m) => m.threat?.url === u)
       .map((m) => m.threatType);
     const threats = [
@@ -540,32 +545,55 @@ export default async function handler(req) {
       ...(vtAll[i] || []),
     ];
     if (threats.length) threatsByUrl.set(u, threats);
+
+    const failed = [];
+    let answered = vtAll[i] ? 1 : 0;
+    for (const [active, name, ok] of [
+      [GSB_KEY,     "Google Safe Browsing", gsbMatches],
+      [ABUSECH_KEY, "URLhaus",              urlhausAll[i]],
+      [ABUSECH_KEY, "ThreatFox",            threatfoxAll[i]],
+    ]) {
+      if (!active) continue;
+      if (ok) answered++; else failed.push(name);
+    }
+    coverageByUrl.set(u, { failed, answered });
   }
 
   const results = batch.map((url) => {
     const chain   = redirectChainMap.get(url)?.chain || [url];
     const threats = [...new Set(chain.flatMap(u => threatsByUrl.get(u) || []))];
     const redirectHops = chain.slice(1);
+    const reachable = chain.filter((u) => !unsafeUrlSet.has(u));
+    const failedSources = [...new Set(reachable.flatMap((u) => coverageByUrl.get(u)?.failed || []))];
+    // Incompleta: falló alguna fuente, no había ninguna activa o la URL quedó
+    // fuera del tope de consultas.
+    const incomplete = failedSources.length > 0 ||
+      reachable.some((u) => !coverageByUrl.get(u)?.answered);
     // SEGURIDAD/UX: una URL que apunta a un host privado/interno se excluye
     // de las APIs externas (anti-SSRF), por lo que NUNCA debe reportarse
     // como "safe" — se marca "unverified" para que la UI muestre
     // "Sin verificar" en lugar de "Sin amenazas".
     const verdict = threats.length
       ? "dangerous"
-      : unsafeUrlSet.has(url)
+      : unsafeUrlSet.has(url) || incomplete
       ? "unverified"
       : "safe";
     return {
       url,
       verdict,
       threats,
+      // "host": no resuelve o es interno. "sources": las listas no respondieron.
+      ...(verdict === "unverified" && { reason: unsafeUrlSet.has(url) ? "host" : "sources" }),
+      ...(failedSources.length > 0 && { failedSources }),
       ...(redirectHops.length > 0 && { redirectChain: redirectHops }),
     };
   });
 
-  const anyDangerous = results.some((r) => r.verdict === "dangerous");
-  const sourceStr    = activeSources.length
-    ? activeSources.join(" + ")
+  const anyDangerous  = results.some((r) => r.verdict === "dangerous");
+  const anyUnverified = results.some((r) => r.verdict === "unverified");
+  const allFailed     = [...new Set(results.flatMap((r) => r.failedSources || []))];
+  const sourceStr     = activeSources.length
+    ? activeSources.map((n) => (allFailed.includes(n) ? `${n} (con fallas)` : n)).join(" + ")
     : "ninguna (sin claves de API configuradas)";
 
   let note =
@@ -573,6 +601,9 @@ export default async function handler(req) {
     "Se analizan también los destinos de redirects HTTP (hasta 3 saltos). " +
     "Ninguna herramienta detecta el 100 % de las amenazas: " +
     "un correo puede ser peligroso aunque aparezca como limpio.";
+  if (allFailed.length) {
+    note += " No respondieron correctamente: " + allFailed.join(", ") + ". Vuelve a intentarlo o revisa sus claves.";
+  }
   if (truncated) {
     note += " Solo se verificaron las primeras " + MAX_URLS + " de " + urls.length + " URLs.";
   }
@@ -581,7 +612,7 @@ export default async function handler(req) {
   }
 
   return json({
-    verdict: anyDangerous ? "dangerous" : "safe",
+    verdict: anyDangerous ? "dangerous" : anyUnverified ? "unverified" : "safe",
     results,
     source: sourceStr,
     note,
@@ -599,4 +630,4 @@ export const config = {
     aggregateBy: ["ip", "domain"],
   },
 };
-// (v1.5.0)
+// (v1.6.0)

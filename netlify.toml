@@ -7,6 +7,7 @@
 #      GOOGLE_SAFE_BROWSING_KEY = <tu clave>          (recomendada)
 #      ABUSECH_AUTH_KEY         = <tu clave>          (recomendada — gratuita en auth.abuse.ch;
 #                                                      sin ella URLhaus y ThreatFox no responden)
+#      SPAMHAUS_DQS_KEY         = <tu clave>          (opcional — Spamhaus DBL; la cuenta gratuita exige servidor de correo propio)
 #      VIRUSTOTAL_API_KEY       = <tu clave>          (opcional — amplía cobertura)
 #      URLSCAN_API_KEY          = <tu clave>          (opcional — captura del destino en sandbox; gratuita en urlscan.io)
 #      ALLOWED_ORIGIN           = https://tu-sitio.netlify.app  (OBLIGATORIA en producción)

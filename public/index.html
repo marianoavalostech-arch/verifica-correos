@@ -15,6 +15,14 @@
 
   <div class="tag">// herramienta gratuita · open source</div>
   <h1>Verifica Correos</h1>
+
+  <div class="mode-tabs" role="tablist" aria-label="Tipo de verificación">
+    <button class="mode-tab" id="tabEmail" type="button" role="tab" aria-selected="true" aria-controls="panelEmail">✉ Analizar un correo</button>
+    <button class="mode-tab" id="tabDomains" type="button" role="tab" aria-selected="false" aria-controls="panelDomains" tabindex="-1">🌐 Verificar dominios</button>
+  </div>
+
+  <!-- ══ Modo 1: analizar un correo ══ -->
+  <div id="panelEmail" role="tabpanel" aria-labelledby="tabEmail">
   <p class="subtitle">
     Completa los campos del correo sospechoso y analiza todo de una vez.
     Se analizan remitente, asunto, cuerpo y enlaces.
@@ -109,6 +117,43 @@
 
   <!-- ── Resultados ── -->
   <div id="results"></div>
+  </div>
+
+  <!-- ══ Modo 2: verificar dominios ══ -->
+  <div id="panelDomains" role="tabpanel" aria-labelledby="tabDomains" hidden>
+    <p class="subtitle">
+      Revisa uno o muchos dominios de correo: cuentas de clientes, proveedores, altas de usuarios o remitentes.
+    </p>
+
+    <div class="field-group">
+      <label class="field-label" for="domainsInput">🌐 Dominios o correos</label>
+      <textarea id="domainsInput" maxlength="200000" spellcheck="false" autocomplete="off"
+        placeholder="Uno por línea, o pega una columna de una planilla:&#10;empresa.com.ar&#10;nombre@dominio.com"></textarea>
+      <div class="char-counter" id="domainsCounter">0 dominios</div>
+      <div class="file-hint">De cada correo solo se usa lo que va después de la @. El resto no sale de tu navegador.</div>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label" for="trustedInput">
+        🏢 Tus dominios reales <span class="opt">opcional</span>
+      </label>
+      <input id="trustedInput" type="text" maxlength="500" autocomplete="off" spellcheck="false"
+        placeholder="miempresa.com, miempresa.com.ar">
+      <div class="file-hint">Sirve para encontrar dominios que intentan imitar a tu organización.</div>
+    </div>
+
+    <button class="analyze-btn" id="domainsBtn" type="button">
+      <span class="btn-spinner"></span>
+      <span id="domainsBtnText">Verificar dominios</span>
+    </button>
+    <div class="btn-row">
+      <button class="btn-secondary" id="domainsExampleBtn" type="button">🧪 Probar ejemplo</button>
+      <button class="btn-secondary" id="domainsClearBtn" type="button">✕ Limpiar todo</button>
+    </div>
+
+    <div id="domainsStatus" class="domains-status" role="status"></div>
+    <div id="domainsResults"></div>
+  </div>
 
   <!-- ── Footer ── -->
   <div class="footer">
@@ -121,6 +166,7 @@
     Fuentes del navegador:
     <a href="https://cloudflare-dns.com" target="_blank" rel="noopener noreferrer">Cloudflare DNS</a>
     &middot; <a href="https://rdap.org" target="_blank" rel="noopener noreferrer">RDAP</a>
+    &middot; <a href="https://github.com/disposable-email-domains/disposable-email-domains" target="_blank" rel="noopener noreferrer">lista de correos temporales</a>
     &middot; análisis heurístico propio<br>
     <a href="https://github.com/marianoavalostech-arch/verifica-correos" target="_blank" rel="noopener noreferrer">Ver en GitHub</a>
   </div>
@@ -142,5 +188,7 @@
 </div>
 
 <script src="/app.js" defer></script>
+<script src="/domain-core.js" defer></script>
+<script src="/domains.js" defer></script>
 </body>
 </html>

@@ -1,13 +1,14 @@
 {
   "name": "verifica-correos",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Herramienta gratuita para detectar phishing en correos electrónicos",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "dev": "netlify dev"
+    "dev": "netlify dev",
+    "test": "node --test"
   },
   "devDependencies": {
     "netlify-cli": "^26.0.0"

@@ -651,6 +651,16 @@ async function apiCheckUrls(urls, useVT = true) {
   }
 }
 
+/**
+ * Registros de una respuesta DNS, o null si la consulta falló.
+ * Status 0 = respuesta válida y 3 = el nombre no existe. En ambos casos, si no
+ * hay registros Cloudflare omite "Answer": eso significa "no tiene", no un error.
+ */
+function dnsAnswers(d) {
+  if (d?.Status !== 0 && d?.Status !== 3) return null;
+  return Array.isArray(d.Answer) ? d.Answer : [];
+}
+
 async function dnsHasMX(domain) {
   try {
     const r = await fetch(
@@ -658,7 +668,8 @@ async function dnsHasMX(domain) {
       { headers: { Accept: "application/dns-json" } }
     );
     const d = await r.json();
-    return Array.isArray(d.Answer) && d.Answer.length > 0;
+    const answers = dnsAnswers(d);
+    return answers && answers.length > 0;
   } catch { return null; }
 }
 
@@ -679,8 +690,9 @@ async function dnsHasSPF(domain) {
       { headers: { Accept: "application/dns-json" } }
     );
     const d = await r.json();
-    if (!Array.isArray(d.Answer)) return null;
-    const spfRec = d.Answer.find(
+    const answers = dnsAnswers(d);
+    if (!answers) return null;
+    const spfRec = answers.find(
       (rec) => typeof rec.data === "string" && rec.data.includes("v=spf1")
     );
     if (!spfRec) return false;
@@ -701,9 +713,9 @@ async function _queryDmarcTxt(fqdn) {
       { headers: { Accept: "application/dns-json" } }
     );
     const d = await r.json();
-    if (!Array.isArray(d.Answer)) return null;
-    if (d.Answer.length === 0) return false;
-    return d.Answer.some(
+    const answers = dnsAnswers(d);
+    if (!answers) return null;
+    return answers.some(
       (rec) => typeof rec.data === "string" && rec.data.includes("v=DMARC1")
     );
   } catch { return null; }
@@ -792,11 +804,9 @@ async function analyzeSender(raw) {
     score += 35;
   }
 
-  let typoOf = null;
-  for (const d of COMMON_DOMAINS) {
-    const dist = levenshtein(domain, d);
-    if (dist > 0 && dist <= 2) { typoOf = d; break; }
-  }
+  // Misma comparación que "Verificar dominios" (domain-core.js): no confunde
+  // a hp.com con me.com ni a hotmail.it con hotmail.es.
+  const typoOf = findLookalike(domain)?.target;
   if (typoOf) {
     issues.push(`"${domain}" es muy similar a "${typoOf}" — posible dominio falso (typosquatting).`);
     score += 60;
@@ -1507,11 +1517,13 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
   } else if (shorteners.length > 0 || (trackerInfo && trackerInfo.size > 0)) {
     urlState = "warn";
   }
-  // URLs que el servidor no pudo verificar (hosts internos/privados)
-  // nunca dejan el estado en "safe".
-  if (urlState === "safe" && urlResult?.results?.some(r => r.verdict === "unverified")) {
-    urlState = "warn";
-  }
+  // Enlaces que no se pudieron contrastar con las listas (fallaron las fuentes
+  // o el servidor): nunca quedan en "safe", pero tampoco son una señal de riesgo.
+  const urlUnchecked = allUrls.length > 0 && (!urlResult || (
+    urlResult.verdict !== "dangerous" &&
+    urlResult.results?.some(r => r.verdict === "unverified" && r.reason === "sources")
+  ));
+  const urlHostIssue = !!urlResult?.results?.some(r => r.verdict === "unverified" && r.reason !== "sources");
   // Trackers, acortadores y redirects genéricos ocultan o reemplazan el destino real
   // → el banner nunca puede quedar en "safe" cuando alguno está presente.
   if (urlState === "safe" && (
@@ -1538,6 +1550,11 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
   if (spoofedUrls && spoofedUrls.size > 0) {
     urlState = "danger";
   }
+
+  // ¿El único motivo del aviso en los enlaces es que faltó verificarlos?
+  const urlIncomplete = urlUnchecked && !urlHostIssue && urlState !== "danger" &&
+    shorteners.length === 0 && !trackerInfo?.size && !redirectInfo?.size && heuristicMax < 20;
+  if (urlUnchecked && urlState !== "danger") urlState = "warn";
 
   const states = [senderState, subjectState, bodyState, urlState].filter(Boolean);
   const globalState =
@@ -1590,14 +1607,17 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
     senderResult?.score  ?? 0,
     subjectResult?.score ?? 0,
     bodyResult?.score    ?? 0,
-    urlState === "danger" ? 85 : urlState === "warn" ? Math.max(35, urlTechniqueScore) : 0,
+    urlState === "danger" ? 85 : urlState === "warn" && !urlIncomplete ? Math.max(35, urlTechniqueScore) : 0,
   ), 100);
 
   const riskColor = riskScore >= 60 ? "var(--danger)" : riskScore >= 20 ? "var(--warn)" : "var(--accent)";
 
+  const onlyIncomplete = urlIncomplete &&
+    ![senderState, subjectState, bodyState].some(s => s === "warn" || s === "danger");
+
   // Guardar datos del análisis para generación de informes
   lastAnalysisData = {
-    globalState, riskScore, urlState,
+    globalState, riskScore, urlState, urlIncomplete, onlyIncomplete,
     senderResult, subjectResult, bodyResult,
     urlResult, urlError, allUrls,
     shorteners: shorteners || [],
@@ -1621,7 +1641,7 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
   banner.innerHTML = `
     <div class="banner-top">
       <span class="banner-dot"></span>
-      <span>${globalHeadlines[globalState]}</span>
+      <span>${onlyIncomplete ? "Verificación incompleta: faltó revisar los enlaces" : globalHeadlines[globalState]}</span>
     </div>
     <div class="risk-bar-wrap">
       <div class="risk-bar" style="width:${riskScore}%;background:${riskColor}"></div>
@@ -1775,7 +1795,7 @@ function managerialLevel(d) {
 
 function managerialShouldShow(d) {
   const st = d.urlState || d.globalState;
-  return (d.allUrls?.length > 0) && (st === "danger" || st === "warn");
+  return (d.allUrls?.length > 0) && !d.urlIncomplete && (st === "danger" || st === "warn");
 }
 
 function managerialFacts(level) {
@@ -1819,7 +1839,7 @@ function buildHtmlReport(d) {
     day:"2-digit", month:"2-digit", year:"numeric",
     hour:"2-digit", minute:"2-digit"
   });
-  const globalLabel = { danger:"⚠ PELIGROSO", warn:"⚡ ALERTA", safe:"✓ LIMPIO" }[d.globalState] || "—";
+  const globalLabel = d.onlyIncomplete ? "VERIFICACIÓN INCOMPLETA" : { danger:"⚠ PELIGROSO", warn:"⚡ ALERTA", safe:"✓ LIMPIO" }[d.globalState] || "—";
   const globalColor  = { danger:"#dc2626", warn:"#d97706", safe:"#059669" }[d.globalState] || "#6b7280";
   const globalBg     = { danger:"#fef2f2", warn:"#fffbeb", safe:"#f0fdf4" }[d.globalState] || "#f9fafb";
   const globalBorder = { danger:"#fca5a5", warn:"#fcd34d", safe:"#86efac" }[d.globalState] || "#e5e7eb";
@@ -1921,11 +1941,13 @@ function buildHtmlReport(d) {
       } else if (r?.verdict === "safe") {
         cls = "url-safe"; verdictText = "✓ Sin amenazas";
       } else {
-        cls = "url-unknown"; verdictText = "? Sin verificar";
+        cls = "url-unknown"; verdictText = unverifiedText(r);
       }
       if (heurSignals.length && (cls === "url-safe" || cls === "url-unknown")) {
+        verdictText = cls === "url-safe"
+          ? "⚡ Limpia en listas negras, pero con señales heurísticas"
+          : "⚡ Con señales heurísticas · listas negras sin verificar";
         cls = "url-warn";
-        verdictText = "⚡ Limpia en listas negras, pero con señales heurísticas";
       }
       if (heurSignals.length) {
         extra += `<ul style="margin:6px 0 0;padding-left:16px;font-size:11px;color:#6b7280;line-height:1.5">` +
@@ -1945,7 +1967,7 @@ function buildHtmlReport(d) {
       </div>`;
     }).join("");
 
-    const urlLabel = d.urlState === "danger" ? "PELIGROSAS" : d.urlState === "warn" ? "AVISO" : "LIMPIAS";
+    const urlLabel = d.urlIncomplete ? "SIN VERIFICAR" : d.urlState === "danger" ? "PELIGROSAS" : d.urlState === "warn" ? "AVISO" : "LIMPIAS";
     const urlColor = { danger:"#dc2626", warn:"#d97706", safe:"#059669" }[d.urlState] || "#6b7280";
     sectionsHtml += _buildHtmlSection(`🔗 URLs (${d.allUrls.length})`, urlLabel, urlColor, urlItemsHtml);
   }
@@ -2255,6 +2277,16 @@ async function runSandboxScan(btn) {
   }
 }
 
+/** Explica por qué un enlace quedó sin verificar. */
+function unverifiedText(r) {
+  if (r?.verdict === "unverified" && r.reason !== "sources") {
+    return "⚠ No verificable — el sitio no responde a su nombre o es una dirección interna";
+  }
+  return r?.failedSources?.length
+    ? `? Sin verificar por completo — no respondió: ${r.failedSources.join(", ")}`
+    : "? Sin verificar en listas negras";
+}
+
 function buildUrlSection(urlResult, allUrls, shorteners, trackerInfo, realUrlToTracker, spoofedUrls, redirectInfo, evasionTechniques = [], urlError = null, urlHeuristics = null) {
   // Mapa rápido: url → resultado del servidor
   const resultMap = new Map(
@@ -2311,7 +2343,8 @@ function buildUrlSection(urlResult, allUrls, shorteners, trackerInfo, realUrlToT
 
   const label = totalDanger > 0
     ? `${totalDanger} PELIGROSA${totalDanger > 1 ? "S" : ""}`
-    : (urlResult?.verdict === "safe" && !hasTrackers && !hasShorteners && !hasRedirects && !hasHeuristics ? "LIMPIAS" : "AVISO");
+    : (urlResult?.verdict === "safe" && !hasTrackers && !hasShorteners && !hasRedirects && !hasHeuristics ? "LIMPIAS"
+      : !hasTrackers && !hasShorteners && !hasRedirects && !hasHeuristics ? "SIN VERIFICAR" : "AVISO");
 
   const section = document.createElement("div");
   section.className = `result-section ${state}`;
@@ -2370,6 +2403,8 @@ function buildUrlSection(urlResult, allUrls, shorteners, trackerInfo, realUrlToT
         ? "⚠ REDIRIGE A URL PELIGROSA"
         : isObfuscated
         ? "⚠ El destino usa parámetros cifrados — sitio final DESCONOCIDO"
+        : redirectRealResult?.verdict !== "safe"
+        ? "⚡ Redirige a otro dominio — destino sin verificar"
         : hasDestChain
         ? "⚡ Cadena de redirects detectada — destino final no figura en listas negras"
         : "⚡ Redirige a otro dominio (parámetro ?url=) — destino verificado";
@@ -2380,11 +2415,11 @@ function buildUrlSection(urlResult, allUrls, shorteners, trackerInfo, realUrlToT
       cls = "url-safe";
       verdictText = "✓ Sin amenazas";
     } else if (r.verdict === "unverified") {
-      cls = "url-warn";
-      verdictText = "⚠ No verificable — apunta a una dirección interna o privada";
+      cls = r.reason === "sources" ? "url-unknown" : "url-warn";
+      verdictText = unverifiedText(r);
     } else {
       cls = "url-unknown";
-      verdictText = "? Sin verificar";
+      verdictText = unverifiedText(r);
     }
 
     // Señales heurísticas: si la URL salió "limpia"/"sin verificar" en las
@@ -2392,8 +2427,10 @@ function buildUrlSection(urlResult, allUrls, shorteners, trackerInfo, realUrlToT
     // para que NO se muestre como segura.
     const heurSignals = collectHeur(url);
     if (heurSignals.length && (cls === "url-safe" || cls === "url-unknown")) {
+      verdictText = cls === "url-safe"
+        ? "⚡ Sin coincidencias en listas negras, pero con señales heurísticas de phishing"
+        : "⚡ Con señales heurísticas de phishing · listas negras sin verificar";
       cls = "url-warn";
-      verdictText = "⚡ Sin coincidencias en listas negras, pero con señales heurísticas de phishing";
     }
 
     let realUrlBlock = "";
@@ -2446,7 +2483,7 @@ function buildUrlSection(urlResult, allUrls, shorteners, trackerInfo, realUrlToT
         rText  = "✓ Dominio no figura en listas negras";
       } else {
         rColor = "var(--muted)";
-        rText  = "? Sin verificar (servidor no disponible)";
+        rText  = unverifiedText(redirectRealResult);
       }
       const obfuscatedNote = isObfuscatedDest
         ? `<div style="margin-top:5px;font-family:var(--mono);font-size:10px;color:var(--warn)">
