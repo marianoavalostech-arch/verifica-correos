@@ -48,7 +48,7 @@ async function lookupDomainDns(domain) {
     dohQuery(domain, "MX"), dohQuery(domain, "TXT"), dohQuery("_dmarc." + domain, "TXT"),
   ]);
 
-  const info = { exists: null, mx: null, nullMx: false, mxIp: null, spf: null, dmarc: null };
+  const info = { exists: null, mx: null, nullMx: false, mxIp: null, mxPtr: [], spf: null, dmarc: null };
   if (mxRes) {
     info.exists = mxRes.status !== 3;
     const hosts = mxRes.answers.filter((a) => a.type === 15).map((a) => {
@@ -73,21 +73,37 @@ async function lookupDomainDns(domain) {
   if (info.mx?.length && !isSharedMx(info.mx[0])) {
     const a = await dohQuery(info.mx[0], "A");
     info.mxIp = a?.answers.find((x) => x.type === 1)?.data || null;
+    if (!a) info.mxPtr = null;
+    if (info.mxIp) {
+      const ptr = await dohQuery(info.mxIp.split(".").reverse().join(".") + ".in-addr.arpa", "PTR");
+      info.mxPtr = ptr && ptr.answers.filter((x) => x.type === 12)
+        .map((x) => String(x.data).toLowerCase().replace(/\.$/, ""));
+    }
   }
   return info;
 }
 
+// La lista se lee en vivo de su origen: el proyecto no guarda ninguna copia.
+// La segunda dirección es un espejo del mismo archivo, por si falla la primera.
+const DISPOSABLE_URLS = [
+  "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/main/disposable_email_blocklist.conf",
+  "https://cdn.jsdelivr.net/gh/disposable-email-domains/disposable-email-domains@main/disposable_email_blocklist.conf",
+];
+
 let disposablePromise = null;
+async function fetchDisposableSet() {
+  for (const url of DISPOSABLE_URLS) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return parseDisposableList(await r.text());
+    } catch (err) { console.warn("Lista de correos temporales:", err.message); }
+  }
+  disposablePromise = null; // se reintenta en la próxima verificación
+  return null;
+}
 function loadDisposableSet() {
-  disposablePromise ??= fetch("/data/disposable-domains.txt")
-    .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
-    .then((t) => {
-      const set = new Set(t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
-      if (set.size < 1000) throw new Error("lista incompleta");
-      return set;
-    })
-    .catch(() => { disposablePromise = null; return null; });
-  return disposablePromise;
+  return (disposablePromise ??= fetchDisposableSet());
 }
 
 /** Listas de reputación, en lotes. Devuelve { map, error }. */

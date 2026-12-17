@@ -12,7 +12,7 @@ const read = (f) => readFileSync(new URL("../public/" + f, import.meta.url), "ut
 const stub = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => "" : stub), apply: () => stub, set: () => true });
 const ctx = vm.createContext({ document: stub, window: stub, URL, console, setTimeout, fetch: () => Promise.reject() });
 vm.runInContext(read("app.js") + read("domain-core.js") +
-  ";globalThis.api={parseDomainList,findLookalike,assessDomain,groupByMailServer,isMailProvider}", ctx);
+  ";globalThis.api={parseDomainList,findLookalike,assessDomain,groupByMailServer,isMailProvider,parseDisposableList}", ctx);
 const api = ctx.api;
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
@@ -62,6 +62,7 @@ test("una consulta fallida nunca queda como limpia", () => {
   assert.equal(assess({ lists: { ...clean, spamhaus: off } }).level, "clear");
   assert.equal(assess({ ageDays: null }).level, "incomplete");
   assert.equal(assess({ disposableSet: null }).level, "incomplete");
+  assert.equal(assess({ dns: { ...okDns, mxPtr: null } }).level, "incomplete");
   assert.equal(assess({ dns: { exists: null, mx: null, spf: null, dmarc: null } }).level, "incomplete");
 });
 
@@ -73,6 +74,24 @@ test("gradúa las señales", () => {
   assert.equal(assess({ domain: "mailinator.com", ageDays: 5 }).level, "high");
   assert.equal(assess({ dns: { exists: false } }).level, "high");
   assert.equal(assess({ dns: { ...okDns, spf: false, dmarc: false } }).level, "clear");
+});
+
+test("reconoce el equipo de un servicio temporal por su nombre real", () => {
+  const ptr = (mxPtr, o = {}) => assess({ dns: { ...okDns, mxPtr, ...o } });
+  assert.equal(ptr(["mail.mailinator.com"]).score, 25);
+  assert.equal(ptr(["mail.mailinator.com"]).level, "review");
+  assert.equal(ptr(["srv1.hosting.net"]).level, "clear");
+  assert.equal(ptr([]).level, "clear");
+  // Si ya coincidió el servidor, no suma dos veces.
+  assert.equal(ptr(["mail.mailinator.com"], { mx: ["mx.mailinator.com"] }).score, 40);
+});
+
+test("rechaza una lista de temporales dudosa", () => {
+  const ok = Array.from({ length: 6000 }, (_, i) => `d${i}.com`);
+  assert.equal(api.parseDisposableList(ok.join("\n")).size, 6000);
+  for (const bad of [[], ok.slice(0, 100), [...ok, "<html>"], [...ok, "gmail.com"], [...ok, "outlook.com"]]) {
+    assert.throws(() => api.parseDisposableList(bad.join("\n")));
+  }
 });
 
 test("correo público no se califica por dominio", () => {

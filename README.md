@@ -82,7 +82,8 @@ Se puede pegar una columna de una planilla con dominios, correos o enlaces. De c
 |---|---|---|
 | Figura en una lista negra | ThreatFox, URLhaus, Google Safe Browsing (y Spamhaus DBL, opcional) | +70 |
 | Sitio que distribuyó malware en el pasado, o legítimo vulnerado | URLhaus (y Spamhaus DBL, opcional) | +25 |
-| Correo temporal o descartable | Lista local (o su servidor de correo) | +40 |
+| Correo temporal o descartable | Lista pública en vivo (o su servidor de correo) | +40 |
+| El equipo que recibe el correo es de un servicio temporal | DNS inverso (Cloudflare DoH) | +25 |
 | Imita un dominio propio | Comparación con los dominios indicados | +50 |
 | Imita a un proveedor de correo | Comparación con proveedores comunes | +35 a +50 |
 | Caracteres especiales (punycode) | Heurística | +25 |
@@ -96,7 +97,7 @@ Se puede pegar una columna de una planilla con dominios, correos o enlaces. De c
 
 También agrupa los dominios que comparten un servidor de correo propio. Es un dato informativo y no suma puntaje, porque pueden compartir solo el hosting. Los resultados se descargan en CSV.
 
-La lista de correos temporales está en `public/data/disposable-domains.txt` y proviene de [disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains) (CC0). Para actualizarla, reemplaza ese archivo por `disposable_email_blocklist.conf` del proyecto original.
+La lista de correos temporales es de [disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains) (CC0). El navegador la lee en vivo desde GitHub (o desde jsDelivr, si falla), así que el proyecto no guarda ninguna copia y siempre está al día. Se descarga entera y se compara en el navegador: ni GitHub ni jsDelivr reciben los dominios verificados. Si no se puede descargar, viene incompleta o incluye servicios conocidos, el control figura como no realizado.
 
 Con listas largas, la antigüedad se consulta de a un dominio por segundo para respetar los límites de rdap.org: 100 dominios tardan unos 2 minutos.
 
@@ -158,7 +159,6 @@ Sin ninguna variable, el servidor solo sigue redirects HTTP (sin verificar contr
 │   ├── url-privacy.js            # Reemplaza los correos que vienen dentro de los enlaces
 │   ├── domain-core.js            # Verificar dominios: reglas y puntaje
 │   ├── domains.js                # Verificar dominios: consultas e interfaz
-│   ├── data/disposable-domains.txt # Lista de correos temporales
 │   └── file-worker.js            # Análisis local de archivos adjuntos (Web Worker)
 ├── test/                         # Pruebas automáticas (npm test)
 ├── netlify/lib/net-guard.mjs     # Reglas para no visitar direcciones internas
