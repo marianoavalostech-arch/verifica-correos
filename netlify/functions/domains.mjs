@@ -2,7 +2,8 @@
  * Verifica Correos — Reputación de dominios (Netlify Functions v2, ESM)
  *
  * Recibe  { domains: ["dominio.com", ...] }  (máx. 20 por llamada)
- * Devuelve { results: [{ domain, lists: { fuente: {status, detail} } }], sources }
+ * Opcional: { sites: ["dominio.com", ...] } (máx. 20), para saber si tienen web propia.
+ * Devuelve { results: [{ domain, lists: { fuente: {status, detail} } }], sites: { dominio: {status, detail} } }
  *
  * Fuentes:
  *   - Spamhaus DBL          — opcional, requiere SPAMHAUS_DQS_KEY
@@ -22,13 +23,14 @@
  */
 
 import { promises as dns } from "node:dns";
+import { checkSite } from "../lib/site-check.mjs";
 
 const GSB_ENDPOINT  = "https://safebrowsing.googleapis.com/v4/threatMatches:find";
 const URLHAUS_HOST  = "https://urlhaus-api.abuse.ch/v1/host/";
 const THREATFOX_URL = "https://threatfox-api.abuse.ch/api/v1/";
 
 const MAX_DOMAINS   = 20;
-const MAX_BODY_SIZE = 10_000;
+const MAX_BODY_SIZE = 12_000;
 const CONCURRENCY   = 10;
 const TIMEOUT_MS    = 4000;
 
@@ -206,15 +208,23 @@ export default async function handler(req) {
   }
   const domains = [...new Set(input)];
 
+  const askedSites = body.sites ?? [];
+  if (!Array.isArray(askedSites) || askedSites.length > MAX_DOMAINS ||
+      !askedSites.every((d) => typeof d === "string" && DOMAIN_RE.test(d))) {
+    return json({ error: `"sites" admite hasta ${MAX_DOMAINS} dominios válidos` }, 400);
+  }
+  const sites = [...new Set(askedSites)];
+
   const dqsKey   = process.env.SPAMHAUS_DQS_KEY || "";
   const abuseKey = process.env.ABUSECH_AUTH_KEY || "";
   const gsbKey   = process.env.GOOGLE_SAFE_BROWSING_KEY || "";
 
-  const [spamhaus, threatfox, urlhaus, gsb] = await Promise.all([
+  const [spamhaus, threatfox, urlhaus, gsb, siteResults] = await Promise.all([
     querySpamhaus(domains, dqsKey),
     mapLimit(domains, CONCURRENCY, (d) => queryThreatFox(d, abuseKey)),
     mapLimit(domains, CONCURRENCY, (d) => queryUrlhaus(d, abuseKey)),
     queryGsb(domains, gsbKey),
+    Promise.all(sites.map((d) => checkSite(d).catch(() => ERROR))),
   ]);
 
   return json({
@@ -222,6 +232,7 @@ export default async function handler(req) {
       domain,
       lists: { spamhaus: spamhaus[i], threatfox: threatfox[i], urlhaus: urlhaus[i], gsb: gsb[i] },
     })),
+    sites: Object.fromEntries(sites.map((d, i) => [d, siteResults[i]])),
   });
 }
 

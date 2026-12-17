@@ -14,7 +14,7 @@ const DIRECTORY = { services: [[["com"], ["http://viejo.example/", "https://regi
 function load(routes) {
   const calls = [];
   const ctx = vm.createContext({ document: stub, window: stub, URL, console, setTimeout: (f, ms) => setTimeout(f, ms / 100), clearTimeout, AbortController });
-  vm.runInContext(read("app.js") + ";globalThis.rdapDomainAge=rdapDomainAge", ctx);
+  vm.runInContext(read("app.js") + ";globalThis.rdapDomainAge=rdapDomainAge;globalThis.rdapDomainInfo=rdapDomainInfo", ctx);
   ctx.fetch = (u, { signal }) => {
     calls.push(u);
     const v = routes[Object.keys(routes).find((k) => u.startsWith(k))];
@@ -22,7 +22,7 @@ function load(routes) {
     if (v === undefined) return Promise.reject(new Error("caído"));
     return Promise.resolve(typeof v === "number" ? { ok: false, status: v } : { ok: true, status: 200, json: async () => v });
   };
-  return { age: ctx.rdapDomainAge, calls, routes };
+  return { age: ctx.rdapDomainAge, info: ctx.rdapDomainInfo, calls, routes };
 }
 const IANA = "https://data.iana.org/", REGISTRY = "https://registro.example/com/domain/a.com";
 
@@ -49,6 +49,15 @@ test("sin una fecha confiable, la antigüedad queda sin consultar", async () => 
   await nothing({ [IANA]: DIRECTORY }, "a.desconocido");
   await nothing({ "https://rdap.org/": { events: [] } });
   await nothing({ "https://rdap.org/": { events: [{ eventAction: "registration", eventDate: "sin fecha" }] } });
+});
+
+test("lee el último cambio, también desde el registro", async () => {
+  const both = { events: [...reg(600).events, { eventAction: "last changed", eventDate: ago(13) }] };
+  for (const routes of [{ "https://rdap.org/": both }, { [IANA]: DIRECTORY, [REGISTRY]: both }]) {
+    assert.deepEqual({ ...(await load(routes).info("a.com")) }, { ageDays: 600, changedDays: 13 });
+  }
+  assert.deepEqual({ ...(await load({ "https://rdap.org/": reg(600) }).info("a.com")) }, { ageDays: 600, changedDays: null });
+  assert.deepEqual({ ...(await load({}).info("a.com")) }, { ageDays: null, changedDays: null });
 });
 
 test("un 404 es definitivo y un directorio caído se reintenta", async () => {

@@ -112,9 +112,18 @@ Se puede pegar una columna de una planilla con dominios, correos o enlaces. De c
 | Sin servidor de correo (MX) | Cloudflare DoH | +30 |
 | SPF con `+all` / sin SPF / sin DMARC | Cloudflare DoH | +20 / +5 / +5 |
 | Registrado hace < 30 / < 180 días | RDAP | +40 / +20 |
+| 5 o más cuentas distintas del mismo dominio | Conteo en el navegador | +20 |
+| Sin web propia: no tiene, está vacía, en construcción, en venta o muestra la página inicial del hosting | Visita desde el servidor | +15 |
+| El registro cambió hace < 30 días (dominios de más de 180 días) | RDAP | +10 |
 | TLD muy abusado | Lista interna | +15 |
 
 **Resultados:** riesgo alto (50 o más), revisar (20 a 49), sin señales, incompleto (falló algún control) y correo público (Gmail, Outlook, etc.: se debe evaluar la cuenta, no el dominio). Una consulta fallida nunca se muestra como limpia.
+
+**Altas masivas:** al pegar la lista completa de correos se cuentan las cuentas distintas de cada dominio, sumando sus subdominios. No se cuentan los correos públicos ni los dominios propios indicados. El conteo se hace en el navegador y los nombres no se envían. Una empresa real también puede dar de alta a muchas personas, así que esta señal sola llega a "revisar", no a "riesgo alto". El cambio reciente pesa poco porque también ocurre al renovar el dominio.
+
+Ejemplo: un dominio de 20 meses, bien configurado y sin denuncias, pero con 12 altas juntas, un cambio en su registro hace 13 días y sin web propia, pasa de 0 a 45 puntos ("revisar").
+
+**Web propia:** el servidor visita la página principal del dominio (no el navegador de quien consulta) y lee solo el comienzo. Si el sitio bloquea la visita, falla o tarda demasiado, figura como no consultado y el resultado queda "incompleto". Muchas personas y empresas usan un dominio solo para correo, por eso esta señal sola no alcanza para "revisar". Que un sitio responda no significa que sea confiable.
 
 También agrupa los dominios que comparten un servidor de correo propio. Es un dato informativo y no suma puntaje, porque pueden compartir solo el hosting. Los resultados se descargan en CSV.
 
@@ -187,6 +196,7 @@ Sin ninguna variable, el servidor solo sigue redirects HTTP (sin verificar contr
 │   └── file-worker.js            # Análisis local de archivos adjuntos (Web Worker)
 ├── test/                         # Pruebas automáticas (npm test)
 ├── netlify/lib/net-guard.mjs     # Reglas para no visitar direcciones internas
+├── netlify/lib/site-check.mjs    # ¿El dominio tiene web propia?
 ├── netlify/functions/
 │   ├── sandbox.mjs               # Función serverless (captura del destino con urlscan.io)
 │   ├── domains.mjs               # Función serverless (reputación de dominios)

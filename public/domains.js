@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════
 //  Modo "Verificar dominios" — consultas e interfaz
-//  Depende de app.js (esc, getDomainInfo, rdapDomainAge) y domain-core.js
+//  Depende de app.js (esc, getDomainInfo, rdapDomainInfo) y domain-core.js
 // ═══════════════════════════════════════════════════════
 
 const DOMAINS_ENDPOINT = "/domains";
@@ -106,16 +106,20 @@ function loadDisposableSet() {
   return (disposablePromise ??= fetchDisposableSet());
 }
 
-/** Listas de reputación, en lotes. Devuelve { map, error }. */
+/** Listas de reputación y web propia, en lotes. Devuelve { map, sites, error }. */
 async function lookupLists(domains) {
   const map = new Map();
+  const sites = new Map();
   let error = null;
   for (let i = 0; i < domains.length; i += DOMAINS_BATCH) {
     try {
+      const batch = domains.slice(i, i + DOMAINS_BATCH);
+      // La web se busca en el dominio principal: mail.empresa.com no suele tener una.
+      const batchSites = [...new Set(batch.map((d) => getDomainInfo(d).orgDomain))].filter((d) => !sites.has(d));
       const resp = await fetch(DOMAINS_ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ domains: domains.slice(i, i + DOMAINS_BATCH) }),
+        body: JSON.stringify({ domains: batch, sites: batchSites }),
         signal: AbortSignal.timeout(15000),
       });
       const data = await resp.json().catch(() => null);
@@ -123,27 +127,28 @@ async function lookupLists(domains) {
         throw new Error(data?.error || `Error del servidor (HTTP ${resp.status})`);
       }
       for (const r of data.results) map.set(r.domain, r.lists);
+      for (const [d, site] of Object.entries(data.sites || {})) sites.set(d, site);
     } catch (err) {
       error = err.name === "TimeoutError" || err instanceof TypeError
         ? "No se pudo contactar con el servidor." : err.message;
     }
   }
-  return { map, error };
+  return { map, sites, error };
 }
 
-/** Antigüedad por dominio, espaciando las consultas. */
-async function lookupAges(domains, onProgress, isCancelled) {
+/** Antigüedad y último cambio por dominio, espaciando las consultas. */
+async function lookupRegistrations(domains, onProgress, isCancelled) {
   const unique = [...new Set(domains.map((d) => getDomainInfo(d).orgDomain))];
-  const ages = new Map();
+  const registrations = new Map();
   let done = 0;
   await Promise.all(unique.map(async (d, i) => {
     // Las primeras salen juntas; el resto, de a una por intervalo.
     await new Promise((r) => setTimeout(r, Math.max(0, i - 4) * RDAP_INTERVAL_MS));
     if (isCancelled()) return;
-    ages.set(d, await rdapDomainAge(d));
+    registrations.set(d, await rdapDomainInfo(d));
     onProgress(++done, unique.length);
   }));
-  return ages;
+  return registrations;
 }
 
 // ── Interfaz ───────────────────────────────────────────
@@ -273,24 +278,25 @@ async function runDomainCheck() {
         dnsMap.set(d, await lookupDomainDns(d));
       }
     };
-    const [disposableSet, lists, ages] = await Promise.all([
+    const [disposableSet, lists, registrations] = await Promise.all([
       loadDisposableSet(),
       lookupLists(domains),
-      lookupAges(domains, (done, total) => {
+      lookupRegistrations(domains, (done, total) => {
         if (total > 5) status(`Consultando la antigüedad: ${done} de ${total}…`);
       }, cancelled),
       ...Array.from({ length: 6 }, dnsWorker),
     ]);
     if (cancelled()) return;
 
-    const rows = items.map(({ domain, count }) => ({
+    const rows = items.map(({ domain, count, accounts }) => ({
       count,
       dns: dnsMap.get(domain),
       ...assessDomain({
-        domain, trusted, disposableSet,
+        domain, trusted, accounts, disposableSet,
         dns: dnsMap.get(domain),
-        ageDays: ages.get(getDomainInfo(domain).orgDomain),
+        ...registrations.get(getDomainInfo(domain).orgDomain), // ageDays y changedDays
         lists: lists.map.get(domain) || null,
+        site: lists.sites.get(getDomainInfo(domain).orgDomain) || null,
       }),
     })).sort((a, b) => LEVELS[a.level].order - LEVELS[b.level].order || b.score - a.score || b.count - a.count);
 

@@ -4,6 +4,8 @@
 // ═══════════════════════════════════════════════════════
 
 const DOMAIN_MAX = 100;
+const MANY_ACCOUNTS = 5;        // correos distintos de un mismo dominio que conviene revisar juntos
+const RECENT_CHANGE_DAYS = 30;  // cambio reciente en el registro del dominio
 
 const DOMAIN_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
@@ -51,10 +53,14 @@ function normalizeDomain(text) {
 /**
  * Lee la lista pegada. Acepta dominios, correos, enlaces o columnas de una
  * planilla. De un correo solo conserva lo que va después de la @.
- * Devuelve { items: [{domain, count}], ignored, truncated }.
+ * Devuelve { items: [{domain, count, accounts}], ignored, truncated }.
+ * count: apariciones. accounts: correos distintos, sumando los subdominios
+ * (a@x.com y b@mail.x.com son dos cuentas de x.com). Los correos se comparan acá
+ * y se descartan: solo se devuelve la cantidad.
  */
 function parseDomainList(text) {
   const counts = new Map();
+  const emailsByOrg = new Map();
   let ignored = 0;
   for (const line of String(text).split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -65,8 +71,18 @@ function parseDomainList(text) {
     const found = candidates.map(normalizeDomain).filter(Boolean);
     if (found.length === 0) ignored++;
     for (const d of found) counts.set(d, (counts.get(d) || 0) + 1);
+    for (const email of emails) {
+      const at = email.lastIndexOf("@");
+      const domain = normalizeDomain(email.slice(at + 1));
+      if (!domain || at < 1) continue;
+      const { orgDomain } = getDomainInfo(domain);
+      if (!emailsByOrg.has(orgDomain)) emailsByOrg.set(orgDomain, new Set());
+      emailsByOrg.get(orgDomain).add(email.slice(0, at).toLowerCase() + "@" + domain);
+    }
   }
-  const all = [...counts].map(([domain, count]) => ({ domain, count }));
+  const all = [...counts].map(([domain, count]) => ({
+    domain, count, accounts: emailsByOrg.get(getDomainInfo(domain).orgDomain)?.size || 0,
+  }));
   return { items: all.slice(0, DOMAIN_MAX), ignored, truncated: Math.max(0, all.length - DOMAIN_MAX) };
 }
 
@@ -149,10 +165,10 @@ const LIST_NAMES = {
 
 /**
  * Combina las señales en un resultado.
- * info: { domain, trusted, disposableSet|null, dns, ageDays|null, lists|null }
+ * info: { domain, trusted, accounts, disposableSet|null, dns, ageDays|null, changedDays|null, lists|null, site|null }
  * dns:  { exists, mx: [hosts]|null, nullMx, mxIp, mxPtr: [hosts]|null, spf, dmarc }  (null = no se pudo consultar)
  */
-function assessDomain({ domain, trusted = [], disposableSet, dns, ageDays, lists }) {
+function assessDomain({ domain, trusted = [], accounts = 0, disposableSet, dns, ageDays, changedDays, lists, site }) {
   const provider = isMailProvider(domain);
   const reasons = [];   // señales que suman riesgo
   const facts = [];     // datos informativos
@@ -203,6 +219,13 @@ function assessDomain({ domain, trusted = [], disposableSet, dns, ageDays, lists
   if (look) add(look.weak ? 35 : 50, `Se parece a ${look.target}: ${look.why}.`);
   if (domain.includes("xn--")) add(25, "Usa caracteres especiales que pueden imitar letras comunes.");
 
+  // Muchas cuentas del mismo dominio (los propios se esperan: no suman)
+  const { orgDomain } = getDomainInfo(domain);
+  const isOwn = trusted.some((t) => getDomainInfo(t).orgDomain === orgDomain);
+  if (accounts >= MANY_ACCOUNTS && !isOwn) {
+    add(20, `La lista tiene ${accounts} cuentas distintas de ${orgDomain}. Puede ser una empresa real o altas masivas: conviene validar la identidad antes de aprobarlas.`);
+  }
+
   // DNS
   if (!dns || dns.exists === null) {
     failed.push("registros de correo");
@@ -221,6 +244,14 @@ function assessDomain({ domain, trusted = [], disposableSet, dns, ageDays, lists
     else if (!dns.dmarc) add(5, "No tiene DMARC.");
   }
 
+  // Web propia (si el dominio no existe, no corresponde)
+  if (dns?.exists !== false && !isOwn) {
+    if (site?.status === "none") add(15, "No tiene un sitio web propio.");
+    else if (site?.status === "placeholder" || site?.status === "empty") add(15, `No tiene un sitio web propio: ${site.detail}.`);
+    else if (site?.status === "ok") facts.push("Tiene un sitio web que responde (no se evaluó su contenido).");
+    else failed.push("sitio web");
+  }
+
   // Antigüedad (si el dominio no existe, no corresponde)
   if (dns?.exists !== false) {
     if (ageDays === null || ageDays === undefined) {
@@ -233,6 +264,13 @@ function assessDomain({ domain, trusted = [], disposableSet, dns, ageDays, lists
       facts.push(ageDays < 365
         ? `Registrado hace ${Math.floor(ageDays / 30)} meses.`
         : `Registrado hace ${Math.floor(ageDays / 365)} año${ageDays < 730 ? "" : "s"}.`);
+      // En un dominio nuevo el cambio es parte del alta: por eso solo se mira acá.
+      if (changedDays === null || changedDays === undefined) {
+        facts.push("El registro no informa la fecha del último cambio.");
+      } else if (changedDays < RECENT_CHANGE_DAYS) {
+        const when = changedDays < 1 ? "hoy" : `hace ${changedDays} día${changedDays === 1 ? "" : "s"}`;
+        add(10, `Su registro cambió ${when}. Puede ser una renovación, un cambio de configuración o de dueño.`);
+      }
     }
   }
 
