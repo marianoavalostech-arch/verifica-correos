@@ -126,6 +126,19 @@ function findLookalike(domain, trusted = []) {
   return null;
 }
 
+/**
+ * Lee la lista de correos temporales que se descarga en vivo. Lanza un error si
+ * no es confiable: muy corta, con líneas raras o con servicios conocidos.
+ */
+function parseDisposableList(text) {
+  const lines = String(text).split(/\r?\n/).map((l) => l.trim().toLowerCase()).filter((l) => l && !l.startsWith("#"));
+  const set = new Set(lines);
+  if (set.size < 5000) throw new Error("lista incompleta");
+  if (lines.some((l) => !DOMAIN_RE.test(l))) throw new Error("lista con líneas inválidas");
+  if ([...MAIL_PROVIDERS, ...SHARED_MX].some((d) => set.has(d))) throw new Error("lista con servicios conocidos");
+  return set;
+}
+
 function isDisposable(domain, disposableSet) {
   return disposableSet.has(domain) || disposableSet.has(getDomainInfo(domain).orgDomain);
 }
@@ -137,7 +150,7 @@ const LIST_NAMES = {
 /**
  * Combina las señales en un resultado.
  * info: { domain, trusted, disposableSet|null, dns, ageDays|null, lists|null }
- * dns:  { exists, mx: [hosts]|null, nullMx, spf, dmarc }  (null = no se pudo consultar)
+ * dns:  { exists, mx: [hosts]|null, nullMx, mxIp, mxPtr: [hosts]|null, spf, dmarc }  (null = no se pudo consultar)
  */
 function assessDomain({ domain, trusted = [], disposableSet, dns, ageDays, lists }) {
   const provider = isMailProvider(domain);
@@ -178,7 +191,11 @@ function assessDomain({ domain, trusted = [], disposableSet, dns, ageDays, lists
     add(40, "Es un servicio de correo temporal o descartable.");
   } else {
     const host = (dns?.mx || []).find((h) => isDisposable(h, disposableSet));
+    // Nombre real del equipo (DNS inverso): delata al servicio aunque use otro nombre.
+    const ptr = (dns?.mxPtr || []).find((h) => isDisposable(h, disposableSet));
     if (host) add(40, `Recibe el correo en el servidor de un servicio temporal (${host}).`);
+    else if (ptr) add(25, `Su servidor de correo parece ser de un servicio temporal (${ptr}).`);
+    else if (dns?.mxPtr === null) failed.push("nombre real del servidor de correo");
   }
 
   // Imitación
