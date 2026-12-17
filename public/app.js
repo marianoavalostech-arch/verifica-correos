@@ -771,12 +771,17 @@ async function dnsHasDMARC(domain) {
   return false;
 }
 
-/** Lee una respuesta RDAP: edad en días, o null si no informa la fecha de alta. */
-async function readRdapAge(resp) {
+const RDAP_UNKNOWN = { ageDays: null, changedDays: null };
+
+/** Lee una respuesta RDAP: días desde el alta y desde el último cambio (null si no los informa). */
+async function readRdap(resp) {
   const data = await resp.json();
-  const registered = (data.events || []).find((e) => e.eventAction === "registration")?.eventDate;
-  const ageDays = Math.floor((Date.now() - new Date(registered ?? NaN).getTime()) / 86_400_000);
-  return Number.isFinite(ageDays) ? ageDays : null;
+  const daysSince = (action) => {
+    const date = (data.events || []).find((e) => e.eventAction === action)?.eventDate;
+    const days = Math.floor((Date.now() - new Date(date ?? NaN).getTime()) / 86_400_000);
+    return Number.isFinite(days) ? days : null;
+  };
+  return { ageDays: daysSince("registration"), changedDays: daysSince("last changed") };
 }
 
 /** fetch con tiempo límite, que también cubre la lectura de la respuesta. */
@@ -803,25 +808,29 @@ function loadRdapDirectory() {
 }
 
 /**
- * Consulta la antigüedad del dominio vía RDAP. Primero en rdap.org y, si no
+ * Consulta el registro del dominio vía RDAP. Primero en rdap.org y, si no
  * responde, directo en el registro de la terminación (.com, .org, .ar…).
- * Devuelve la edad en días, o null si no se puede determinar.
+ * Devuelve { ageDays, changedDays }; null en lo que no se puede determinar.
  */
-async function rdapDomainAge(domain) {
+async function rdapDomainInfo(domain) {
   const path = "domain/" + encodeURIComponent(domain);
   try {
-    const answer = await fetchWithin(4000, "https://rdap.org/" + path, async (r) => {
-      if (r.ok) return { age: await readRdapAge(r) };
-      if (r.status === 404) return { age: null }; // respuesta definitiva: no hay datos
+    return await fetchWithin(4000, "https://rdap.org/" + path, async (r) => {
+      if (r.ok) return readRdap(r);
+      if (r.status === 404) return RDAP_UNKNOWN; // respuesta definitiva: no hay datos
       throw new Error("HTTP " + r.status);
     });
-    return answer.age;
   } catch { /* rdap.org no respondió: se prueba con el registro */ }
   try {
     const base = (await loadRdapDirectory()).get(domain.split(".").pop());
-    if (!base) return null;
-    return await fetchWithin(8000, base + path, (r) => (r.ok ? readRdapAge(r) : null));
-  } catch { return null; }
+    if (!base) return RDAP_UNKNOWN;
+    return await fetchWithin(8000, base + path, (r) => (r.ok ? readRdap(r) : RDAP_UNKNOWN));
+  } catch { return RDAP_UNKNOWN; }
+}
+
+/** Solo la antigüedad en días, o null si no se puede determinar. */
+async function rdapDomainAge(domain) {
+  return (await rdapDomainInfo(domain)).ageDays;
 }
 
 // ═══════════════════════════════════════════════════════

@@ -24,7 +24,8 @@ const assess = (o) => api.assessDomain({ ...base, ...o });
 test("lee correos, enlaces, planillas y cuenta repetidos", () => {
   const r = plain(api.parseDomainList("ana@Empresa.com\njuan@empresa.com;Juan;sitio.net\nhttps://www.otro.com.ar/x?y=1\nsin dominio\n\nñandú.com.ar"));
   assert.deepEqual(r.items, [
-    { domain: "empresa.com", count: 2 }, { domain: "www.otro.com.ar", count: 1 }, { domain: "xn--and-6ma2c.com.ar", count: 1 },
+    { domain: "empresa.com", count: 2, accounts: 2 }, { domain: "www.otro.com.ar", count: 1, accounts: 0 },
+    { domain: "xn--and-6ma2c.com.ar", count: 1, accounts: 0 },
   ]);
   assert.equal(r.ignored, 1);
 });
@@ -52,6 +53,39 @@ test("no acusa a dominios reales parecidos", () => {
 
 test("dominio sano queda sin señales", () => {
   const r = assess({}); assert.equal(r.level, "clear"); assert.equal(r.score, 0);
+});
+
+test("cuenta correos distintos por dominio, sin devolver los nombres", () => {
+  const r = plain(api.parseDomainList("Ana@x.com.ar\nana@x.com.ar\nluis@x.com.ar\neva@mail.x.com.ar\nx.com.ar\nana@y.com.ar\n@z.com"));
+  assert.deepEqual(r.items, [
+    { domain: "x.com.ar", count: 4, accounts: 3 }, { domain: "mail.x.com.ar", count: 1, accounts: 3 },
+    { domain: "y.com.ar", count: 1, accounts: 1 }, { domain: "z.com", count: 1, accounts: 0 },
+  ]);
+});
+
+test("avisa por muchas cuentas del mismo dominio", () => {
+  assert.equal(assess({ accounts: 4 }).score, 0);
+  assert.equal(assess({ accounts: 5 }).level, "review");
+  assert.equal(assess({ accounts: 5000 }).level, "review"); // sola nunca llega a riesgo alto
+  assert.equal(assess({ accounts: 50, trusted: ["empresa.com"] }).score, 0);
+  assert.equal(assess({ accounts: 50, domain: "gmail.com" }).level, "provider");
+});
+
+test("el cambio reciente del registro suma poco y no se cuenta dos veces", () => {
+  assert.equal(assess({ changedDays: 0 }).score, 10);
+  assert.equal(assess({ changedDays: 29 }).level, "clear");
+  assert.equal(assess({ changedDays: 30 }).score, 0);
+  assert.equal(assess({ ageDays: 10, changedDays: 1 }).score, 40);
+  const unknown = assess({ changedDays: null });
+  assert.equal(unknown.score, 0);
+  assert.ok(unknown.facts.some((f) => f.includes("no informa la fecha del último cambio")));
+});
+
+test("altas masivas con un dominio viejo, bien configurado y sin denuncias", () => {
+  const caso = { ageDays: 603, dns: { ...okDns, mxPtr: ["a012.hosting.example"] } };
+  assert.equal(assess(caso).score, 0); // sin las señales nuevas pasaba desapercibido
+  const r = assess({ ...caso, accounts: 12, changedDays: 13 });
+  assert.equal(r.score, 30); assert.equal(r.level, "review");
 });
 
 test("una consulta fallida nunca queda como limpia", () => {

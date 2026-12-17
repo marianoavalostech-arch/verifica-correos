@@ -112,9 +112,15 @@ Se puede pegar una columna de una planilla con dominios, correos o enlaces. De c
 | Sin servidor de correo (MX) | Cloudflare DoH | +30 |
 | SPF con `+all` / sin SPF / sin DMARC | Cloudflare DoH | +20 / +5 / +5 |
 | Registrado hace < 30 / < 180 días | RDAP | +40 / +20 |
+| 5 o más cuentas distintas del mismo dominio | Conteo en el navegador | +20 |
+| El registro cambió hace < 30 días (dominios de más de 180 días) | RDAP | +10 |
 | TLD muy abusado | Lista interna | +15 |
 
 **Resultados:** riesgo alto (50 o más), revisar (20 a 49), sin señales, incompleto (falló algún control) y correo público (Gmail, Outlook, etc.: se debe evaluar la cuenta, no el dominio). Una consulta fallida nunca se muestra como limpia.
+
+**Altas masivas:** al pegar la lista completa de correos se cuentan las cuentas distintas de cada dominio, sumando sus subdominios. No se cuentan los correos públicos ni los dominios propios indicados. El conteo se hace en el navegador y los nombres no se envían. Una empresa real también puede dar de alta a muchas personas, así que esta señal sola llega a "revisar", no a "riesgo alto". El cambio reciente pesa poco porque también ocurre al renovar el dominio.
+
+Ejemplo: un dominio de 20 meses, bien configurado y sin denuncias, pero con 12 altas juntas y un cambio en su registro hace 13 días, pasa de 0 a 30 puntos ("revisar").
 
 También agrupa los dominios que comparten un servidor de correo propio. Es un dato informativo y no suma puntaje, porque pueden compartir solo el hosting. Los resultados se descargan en CSV.
 

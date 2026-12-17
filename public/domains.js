@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════
 //  Modo "Verificar dominios" — consultas e interfaz
-//  Depende de app.js (esc, getDomainInfo, rdapDomainAge) y domain-core.js
+//  Depende de app.js (esc, getDomainInfo, rdapDomainInfo) y domain-core.js
 // ═══════════════════════════════════════════════════════
 
 const DOMAINS_ENDPOINT = "/domains";
@@ -131,19 +131,19 @@ async function lookupLists(domains) {
   return { map, error };
 }
 
-/** Antigüedad por dominio, espaciando las consultas. */
-async function lookupAges(domains, onProgress, isCancelled) {
+/** Antigüedad y último cambio por dominio, espaciando las consultas. */
+async function lookupRegistrations(domains, onProgress, isCancelled) {
   const unique = [...new Set(domains.map((d) => getDomainInfo(d).orgDomain))];
-  const ages = new Map();
+  const registrations = new Map();
   let done = 0;
   await Promise.all(unique.map(async (d, i) => {
     // Las primeras salen juntas; el resto, de a una por intervalo.
     await new Promise((r) => setTimeout(r, Math.max(0, i - 4) * RDAP_INTERVAL_MS));
     if (isCancelled()) return;
-    ages.set(d, await rdapDomainAge(d));
+    registrations.set(d, await rdapDomainInfo(d));
     onProgress(++done, unique.length);
   }));
-  return ages;
+  return registrations;
 }
 
 // ── Interfaz ───────────────────────────────────────────
@@ -273,23 +273,23 @@ async function runDomainCheck() {
         dnsMap.set(d, await lookupDomainDns(d));
       }
     };
-    const [disposableSet, lists, ages] = await Promise.all([
+    const [disposableSet, lists, registrations] = await Promise.all([
       loadDisposableSet(),
       lookupLists(domains),
-      lookupAges(domains, (done, total) => {
+      lookupRegistrations(domains, (done, total) => {
         if (total > 5) status(`Consultando la antigüedad: ${done} de ${total}…`);
       }, cancelled),
       ...Array.from({ length: 6 }, dnsWorker),
     ]);
     if (cancelled()) return;
 
-    const rows = items.map(({ domain, count }) => ({
+    const rows = items.map(({ domain, count, accounts }) => ({
       count,
       dns: dnsMap.get(domain),
       ...assessDomain({
-        domain, trusted, disposableSet,
+        domain, trusted, accounts, disposableSet,
         dns: dnsMap.get(domain),
-        ageDays: ages.get(getDomainInfo(domain).orgDomain),
+        ...registrations.get(getDomainInfo(domain).orgDomain), // ageDays y changedDays
         lists: lists.map.get(domain) || null,
       }),
     })).sort((a, b) => LEVELS[a.level].order - LEVELS[b.level].order || b.score - a.score || b.count - a.count);
