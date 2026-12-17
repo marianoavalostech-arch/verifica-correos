@@ -4,7 +4,7 @@ Herramienta web para analizar correos electrónicos sospechosos. Detecta phishin
 
 ## Cómo funciona
 
-El análisis se divide en cuatro dimensiones, cada una con un puntaje de 0 a 100. El banner principal muestra el **riesgo estimado** (el máximo entre las cuatro) con una barra de color.
+El análisis se divide en cinco dimensiones, cada una con un puntaje de 0 a 100. El banner principal muestra el **riesgo estimado** (el máximo entre las cinco) con una barra de color.
 
 ### 1. Remitente
 
@@ -71,6 +71,25 @@ Las URLs se verifican en cuatro pasos:
 **Privacidad:** si un enlace trae un correo adentro (`?email=ana@empresa.com`, también codificado con `%40` o en base64), el navegador lo reemplaza por `usuario@example.com` antes de enviarlo a `/check` o a la captura. El servidor hace lo mismo con los saltos que descubre. El informe avisa cuando ocurre, porque una lista que busque la dirección exacta podría no reconocerla. Un nombre suelto o un código de seguimiento que no tenga forma de correo no se detecta.
 
 **Captura del destino (opcional):** con `URLSCAN_API_KEY` configurada, se puede pedir una imagen del destino final. La genera [urlscan.io](https://urlscan.io/user/signup/) en un entorno aislado y el enlace se envía como "no listado".
+
+### 5. Encabezados completos (opcional)
+
+Pegando el "original" del correo se detectan remitentes falsificados. Todo ocurre en el navegador (`headers.js`): los encabezados no se envían. El remitente y el asunto se toman de ahí.
+
+| Señal | Peso |
+|---|---|
+| DMARC falló: el correo no demostró venir de ese dominio | +60 |
+| Más de un remitente declarado | +60 |
+| El nombre visible muestra una dirección de otro dominio | +50 |
+| SPF falló / falló leve (sin DMARC) | +45 / +30 |
+| Remitente sin una dirección válida | +40 |
+| Las respuestas van a un correo público (Gmail, etc.) | +35 |
+| DKIM falló (sin DMARC) | +30 |
+| Ningún control confirma el dominio | +25 |
+| El nombre visible menciona una marca y el dominio no es suyo | +25 |
+| Las respuestas van a otro dominio (sin verificar) | +20 |
+
+Un atacante puede escribir resultados falsos, así que solo se aceptan los del servidor que recibió el correo (el "Received" de más arriba). Si no hay uno confiable, el resultado es "incompleto". Que un correo esté verificado solo significa que salió de ese dominio, no que sea confiable.
 
 ## Verificar dominios
 
@@ -160,6 +179,7 @@ Sin ninguna variable, el servidor solo sigue redirects HTTP (sin verificar contr
 │   ├── app.css                   # Estilos
 │   ├── app.js                    # Lógica del cliente (heurística, DNS, decodificación de redirects)
 │   ├── url-privacy.js            # Reemplaza los correos que vienen dentro de los enlaces
+│   ├── headers.js                # Encabezados del correo: remitentes falsificados
 │   ├── domain-core.js            # Verificar dominios: reglas y puntaje
 │   ├── domains.js                # Verificar dominios: consultas e interfaz
 │   └── file-worker.js            # Análisis local de archivos adjuntos (Web Worker)
@@ -193,7 +213,8 @@ Además del correo, la herramienta puede analizar un archivo adjunto **sin subir
 
 ## Limitaciones conocidas
 
-- **Cuentas comprometidas:** si el atacante usa una cuenta legítima robada (ej. `usuario@empresa-real.com`), el dominio del remitente pasa todos los controles DNS. Detectarlo requiere acceso a las cabeceras DKIM/SPF completas del correo, que la herramienta no recibe.
+- **Cuentas comprometidas:** si el atacante usa una cuenta legítima robada (ej. `usuario@empresa-real.com`), el dominio del remitente pasa todos los controles DNS. Los encabezados tampoco lo delatan, porque el correo sale de verdad de ese dominio.
+- **Reenvíos y listas de correo:** pueden romper SPF, DKIM y DMARC en correos legítimos. Un correo reenviado tiene los encabezados de quien lo reenvió.
 - **Redirects via JavaScript:** el seguimiento de redirects HTTP solo detecta respuestas 3xx. Redirects implementados con JavaScript o meta-refresh no son detectados por el servidor (sí podrían serlo abriendo el enlace en un navegador con VirusTotal habilitado).
 - **VirusTotal en lote:** el plan gratuito de VirusTotal permite ~4 consultas/minuto. Con muchas URLs en un correo, parte de las consultas a VT pueden fallar silenciosamente (las demás fuentes no se ven afectadas).
 - **Alertas de Google con otra escritura:** si Google devuelve la dirección escrita de otra forma, la alerta se asocia por equivalencia o por sitio. Si no se puede asociar, los enlaces quedan "sin verificar".
