@@ -63,21 +63,21 @@ const VALID_URL_RE = /^https?:\/\/.{3,2048}$/;
 // http://localhost:8080/ haría que la función consulte servicios internos.
 
 /**
- * true si la URL apunta a un host público al que es seguro hacer fetch.
- * Rechaza hostnames internos, IPs literales privadas y nombres que
- * resuelven a IPs privadas.
+ * Clasifica el host de una URL:
+ *   "public"   → se puede visitar.
+ *   "internal" → nombre o IP interna: no se visita ni se envía a las listas.
+ *   "missing"  → no responde a su nombre (dado de baja, por ejemplo): no se
+ *                visita, pero sí se busca en las listas.
  */
-async function isSafePublicUrl(url) {
+async function classifyHost(url) {
   const host = hostOf(url);
-  if (isInternalHost(host)) return false;
-
-  // Resolver el hostname y verificar todas las IPs devueltas
+  if (isInternalHost(host)) return "internal";
   try {
     const addrs = await dns.lookup(host, { all: true, verbatim: true });
-    if (addrs.length === 0) return false;
-    return addrs.every((a) => !isPrivateIp(a.address));
+    if (addrs.length === 0) return "missing";
+    return addrs.some((a) => isPrivateIp(a.address)) ? "internal" : "public";
   } catch {
-    return false; // no resuelve → no se hace fetch
+    return "missing";
   }
 }
 
@@ -290,10 +290,12 @@ async function queryVirusTotal(url, apiKey) {
  * Intenta HEAD primero (sin body); si el servidor bloquea HEAD (405/400/error)
  * o devuelve 2xx sin redirigir, reintenta con GET + redirect:"manual".
  * Con redirect:"manual" el body nunca se descarga para respuestas 3xx.
- * Devuelve { chain, unsafeUrls, complete }: `chain` es la secuencia completa
+ * Devuelve { chain, unsafeUrls, missingUrls, complete }: `chain` es la secuencia completa
  * [urlOriginal, salto1, salto2, ...] (para mostrarla al usuario), y
  * `unsafeUrls` contiene los saltos que apuntan a hosts privados/internos
  * y que por tanto NO deben enviarse a las APIs externas de amenazas.
+ * `missingUrls` contiene los que no responden a su nombre: no se visitan, pero
+ * sí se buscan en las listas, porque el phishing se da de baja rápido.
  * `complete` es false si no se llegó a conocer el destino final (el sitio no
  * respondió, se acabó el tiempo, hay más saltos que el máximo o un ciclo).
  */
@@ -304,13 +306,18 @@ async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
 
   const chain      = [startUrl];
   const unsafeUrls = [];
+  const missingUrls = [];
+  /** true si se puede visitar; si no, la anota donde corresponde. */
+  const canVisit = async (url) => {
+    const kind = await classifyHost(url);
+    if (kind === "internal") unsafeUrls.push(url);
+    if (kind === "missing") missingUrls.push(url);
+    return kind === "public";
+  };
   let current      = startUrl;
 
   // SEGURIDAD: nunca hacer fetch a hosts internos o IPs privadas (SSRF).
-  if (!(await isSafePublicUrl(startUrl))) {
-    unsafeUrls.push(startUrl);
-    return { chain, unsafeUrls, complete: false };
-  }
+  if (!(await canVisit(startUrl))) return { chain, unsafeUrls, missingUrls, complete: false };
 
   // Una vuelta más que maxHops: la última solo comprueba si la cadena sigue.
   for (let i = 0; i <= maxHops; i++) {
@@ -325,7 +332,7 @@ async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
       // global, se devuelve la cadena parcial en lugar de exceder el
       // límite de ejecución de la función (~10 s).
       const remaining = deadline - Date.now();
-      if (remaining <= 200) return { chain, unsafeUrls, complete: false };
+      if (remaining <= 200) return { chain, unsafeUrls, missingUrls, complete: false };
 
       const ctrl = new AbortController();
       const tid  = setTimeout(
@@ -356,7 +363,7 @@ async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
       // Tras GET el bucle termina solo.
     }
 
-    if (!location) return { chain, unsafeUrls, complete: answered };
+    if (!location) return { chain, unsafeUrls, missingUrls, complete: answered };
     if (i === maxHops) break;            // hay más saltos de los que se siguen
     let next;
     try { next = new URL(location, current).href; } catch { break; }
@@ -368,13 +375,10 @@ async function followRedirects(startUrl, maxHops = 3, deadline = Infinity) {
     // apunta a un host privado/interno no se sigue (SSRF) NI se envía a las
     // APIs externas de amenazas (se marca en `unsafeUrls`).
     chain.push(next);
-    if (!(await isSafePublicUrl(next))) {
-      unsafeUrls.push(next);
-      break;
-    }
+    if (!(await canVisit(next))) break;
     current = next;
   }
-  return { chain, unsafeUrls, complete: false };
+  return { chain, unsafeUrls, missingUrls, complete: false };
 }
 
 /**
@@ -495,13 +499,15 @@ export default async function handler(req) {
   // (ej: redirector corporativo → landing → página de phishing real).
   // Concurrencia acotada (REDIRECT_CONCURRENCY) + presupuesto global de
   // tiempo (REDIRECT_PHASE_BUDGET_MS) para no exceder el límite de la función.
-  const redirectChainMap = new Map(); // url original → { chain, unsafeUrls }
+  const redirectChainMap = new Map(); // url original → { chain, unsafeUrls, missingUrls }
   const unsafeUrlSet     = new Set(); // saltos a hosts privados/internos (no se consultan)
+  const missingUrlSet    = new Set(); // hosts que no responden a su nombre (se consultan sin visitarlos)
   const redirectDeadline = Date.now() + REDIRECT_PHASE_BUDGET_MS;
   await mapLimit(batch, REDIRECT_CONCURRENCY, async (url) => {
     const result = await followRedirects(url, 3, redirectDeadline);
     redirectChainMap.set(url, result);
     for (const u of result.unsafeUrls) unsafeUrlSet.add(u);
+    for (const u of result.missingUrls) missingUrlSet.add(u);
   });
 
   // URLs únicas a verificar: originales + todos los saltos descubiertos,
@@ -571,7 +577,8 @@ export default async function handler(req) {
     // de las APIs externas (anti-SSRF), por lo que NUNCA debe reportarse
     // como "safe" — se marca "unverified" para que la UI muestre
     // "Sin verificar" en lugar de "Sin amenazas".
-    const hostIssue = unsafeUrlSet.has(url);
+    const missing = missingUrlSet.has(url);
+    const hostIssue = missing || unsafeUrlSet.has(url);
     const verdict = threats.length
       ? "dangerous"
       : hostIssue || incomplete || !complete
@@ -581,9 +588,11 @@ export default async function handler(req) {
       url,
       verdict,
       threats,
-      // "host": no resuelve o es interno. "sources": las listas no respondieron.
+      // "host": no responde a su nombre o es interno. "missing" distingue el
+      // primer caso; "notListed" dice que todas las listas respondieron y no figura. "sources": las listas no respondieron.
       // "redirect": no se pudo llegar al destino final del enlace.
       ...(verdict === "unverified" && { reason: hostIssue ? "host" : incomplete ? "sources" : "redirect" }),
+      ...(missing && { missing: true, ...(verdict === "unverified" && !incomplete && { notListed: true }) }),
       ...(failedSources.length > 0 && { failedSources }),
       ...(redirectHops.length > 0 && { redirectChain: redirectHops }),
     };

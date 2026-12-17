@@ -57,6 +57,8 @@ Las URLs se verifican en cuatro pasos:
 
 **Paso 3 — Seguimiento de redirects HTTP:** el servidor sigue la cadena de redireccionamientos HTTP (302/301) de cada URL hasta 3 saltos, descubriendo el destino final aunque esté oculto detrás de múltiples intermediarios. Si no se llega al destino final (el sitio no responde, hay más saltos o se acaba el tiempo), el enlace queda "sin verificar".
 
+Un sitio que no existe o ya no responde a su nombre no se visita, pero igual se busca en las listas: el phishing se da de baja rápido y los correos siguen circulando. Si ninguna lo marca, queda "sin verificar".
+
 **Paso 4 — Verificación contra APIs:** todas las URLs (originales + destinos descubiertos) se verifican en paralelo contra:
 
 | Fuente | Tipo | API key |
@@ -206,7 +208,7 @@ Además del correo, la herramienta puede analizar un archivo adjunto **sin subir
 
 ## Seguridad
 
-- **Anti-SSRF:** antes de seguir redirects, el servidor valida que cada URL apunte a un host público. Se rechazan `localhost`, dominios `.local`/`.internal`, IPs privadas literales (10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, CGNAT, IPv6 fuera del rango público y las que esconden una IPv4) y hostnames que resuelven a IPs privadas. Las URLs excluidas se reportan con veredicto `unverified` (nunca "sin amenazas"). *Riesgo residual conocido:* la validación resuelve DNS antes del fetch (ventana TOCTOU de DNS rebinding); el impacto es bajo porque el body de las respuestas nunca se devuelve al cliente.
+- **Anti-SSRF:** antes de seguir redirects, el servidor valida que cada URL apunte a un host público. Se rechazan `localhost`, dominios de redes internas (`.local`, `.internal`, `.lan`, `.corp`, etc.), IPs privadas literales (10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, CGNAT, IPv6 fuera del rango público y las que esconden una IPv4) y hostnames que resuelven a IPs privadas. Las URLs excluidas se reportan con veredicto `unverified` (nunca "sin amenazas"). *Riesgo residual conocido:* la validación resuelve DNS antes del fetch (ventana TOCTOU de DNS rebinding); el impacto es bajo porque el body de las respuestas nunca se devuelve al cliente.
 - **CORS + Origin:** configura `ALLOWED_ORIGIN` en producción. Con ella definida, el servidor además **rechaza con 403** cualquier petición cuyo header `Origin` no coincida (el header CORS por sí solo no impide el abuso desde scripts). Sin ella, el endpoint acepta peticiones desde cualquier origen y terceros pueden consumir tus cuotas de API.
 - **API keys:** la clave de Google Safe Browsing viaja en el header `x-goog-api-key` (no en la URL) para evitar exposición en logs.
 - **Límites de entrada:** body máximo 50 KB (el cliente recorta su payload a ~45 KB), solo URLs `http(s)` de hasta 2048 caracteres.

@@ -2378,8 +2378,14 @@ function unverifiedText(r) {
   if (r?.verdict === "unverified" && r.reason === "redirect") {
     return "? Sin verificar por completo — no se pudo llegar al destino final del enlace";
   }
+  if (r?.verdict === "unverified" && r.missing) {
+    return "⚠ El sitio no existe o ya no responde a su nombre" +
+      (r.notListed ? ". No figura en las listas, pero no se pudo comprobar a dónde lleva"
+        : r.failedSources?.length ? `. Tampoco respondió: ${r.failedSources.join(", ")}`
+        : ". Sin verificar en listas negras");
+  }
   if (r?.verdict === "unverified" && r.reason === "host") {
-    return "⚠ No verificable — el sitio no responde a su nombre o es una dirección interna";
+    return "⚠ No verificable — es una dirección interna";
   }
   return r?.failedSources?.length
     ? `? Sin verificar por completo — no respondió: ${r.failedSources.join(", ")}`
