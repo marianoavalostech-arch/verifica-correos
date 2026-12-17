@@ -165,10 +165,10 @@ const LIST_NAMES = {
 
 /**
  * Combina las señales en un resultado.
- * info: { domain, trusted, accounts, disposableSet|null, dns, ageDays|null, changedDays|null, lists|null }
+ * info: { domain, trusted, accounts, disposableSet|null, dns, ageDays|null, changedDays|null, lists|null, site|null }
  * dns:  { exists, mx: [hosts]|null, nullMx, mxIp, mxPtr: [hosts]|null, spf, dmarc }  (null = no se pudo consultar)
  */
-function assessDomain({ domain, trusted = [], accounts = 0, disposableSet, dns, ageDays, changedDays, lists }) {
+function assessDomain({ domain, trusted = [], accounts = 0, disposableSet, dns, ageDays, changedDays, lists, site }) {
   const provider = isMailProvider(domain);
   const reasons = [];   // señales que suman riesgo
   const facts = [];     // datos informativos
@@ -242,6 +242,14 @@ function assessDomain({ domain, trusted = [], accounts = 0, disposableSet, dns, 
     else if (!dns.spf) add(5, "No tiene SPF.");
     if (dns.dmarc === null) failed.push("DMARC");
     else if (!dns.dmarc) add(5, "No tiene DMARC.");
+  }
+
+  // Web propia (si el dominio no existe, no corresponde)
+  if (dns?.exists !== false && !isOwn) {
+    if (site?.status === "none") add(15, "No tiene un sitio web propio.");
+    else if (site?.status === "placeholder" || site?.status === "empty") add(15, `No tiene un sitio web propio: ${site.detail}.`);
+    else if (site?.status === "ok") facts.push("Tiene un sitio web que responde (no se evaluó su contenido).");
+    else failed.push("sitio web");
   }
 
   // Antigüedad (si el dominio no existe, no corresponde)

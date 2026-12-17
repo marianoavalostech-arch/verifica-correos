@@ -106,16 +106,20 @@ function loadDisposableSet() {
   return (disposablePromise ??= fetchDisposableSet());
 }
 
-/** Listas de reputación, en lotes. Devuelve { map, error }. */
+/** Listas de reputación y web propia, en lotes. Devuelve { map, sites, error }. */
 async function lookupLists(domains) {
   const map = new Map();
+  const sites = new Map();
   let error = null;
   for (let i = 0; i < domains.length; i += DOMAINS_BATCH) {
     try {
+      const batch = domains.slice(i, i + DOMAINS_BATCH);
+      // La web se busca en el dominio principal: mail.empresa.com no suele tener una.
+      const batchSites = [...new Set(batch.map((d) => getDomainInfo(d).orgDomain))].filter((d) => !sites.has(d));
       const resp = await fetch(DOMAINS_ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ domains: domains.slice(i, i + DOMAINS_BATCH) }),
+        body: JSON.stringify({ domains: batch, sites: batchSites }),
         signal: AbortSignal.timeout(15000),
       });
       const data = await resp.json().catch(() => null);
@@ -123,12 +127,13 @@ async function lookupLists(domains) {
         throw new Error(data?.error || `Error del servidor (HTTP ${resp.status})`);
       }
       for (const r of data.results) map.set(r.domain, r.lists);
+      for (const [d, site] of Object.entries(data.sites || {})) sites.set(d, site);
     } catch (err) {
       error = err.name === "TimeoutError" || err instanceof TypeError
         ? "No se pudo contactar con el servidor." : err.message;
     }
   }
-  return { map, error };
+  return { map, sites, error };
 }
 
 /** Antigüedad y último cambio por dominio, espaciando las consultas. */
@@ -291,6 +296,7 @@ async function runDomainCheck() {
         dns: dnsMap.get(domain),
         ...registrations.get(getDomainInfo(domain).orgDomain), // ageDays y changedDays
         lists: lists.map.get(domain) || null,
+        site: lists.sites.get(getDomainInfo(domain).orgDomain) || null,
       }),
     })).sort((a, b) => LEVELS[a.level].order - LEVELS[b.level].order || b.score - a.score || b.count - a.count);
 

@@ -18,7 +18,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 
 const okDns = { exists: true, mx: ["mx.empresa.com"], nullMx: false, spf: true, dmarc: true };
 const clean = { spamhaus: { status: "clean" }, threatfox: { status: "clean" }, urlhaus: { status: "clean" }, gsb: { status: "clean" } };
-const base = { domain: "empresa.com", disposableSet: new Set(["mailinator.com"]), dns: okDns, ageDays: 2000, lists: clean };
+const base = { domain: "empresa.com", disposableSet: new Set(["mailinator.com"]), dns: okDns, ageDays: 2000, lists: clean, site: { status: "ok" } };
 const assess = (o) => api.assessDomain({ ...base, ...o });
 
 test("lee correos, enlaces, planillas y cuenta repetidos", () => {
@@ -84,8 +84,17 @@ test("el cambio reciente del registro suma poco y no se cuenta dos veces", () =>
 test("altas masivas con un dominio viejo, bien configurado y sin denuncias", () => {
   const caso = { ageDays: 603, dns: { ...okDns, mxPtr: ["a012.hosting.example"] } };
   assert.equal(assess(caso).score, 0); // sin las señales nuevas pasaba desapercibido
-  const r = assess({ ...caso, accounts: 12, changedDays: 13 });
-  assert.equal(r.score, 30); assert.equal(r.level, "review");
+  const r = assess({ ...caso, accounts: 12, changedDays: 13, site: { status: "placeholder", detail: "página inicial del hosting" } });
+  assert.equal(r.score, 45); assert.equal(r.level, "review");
+});
+
+test("sin web propia suma poco, y si no se pudo comprobar queda incompleto", () => {
+  for (const site of [{ status: "none" }, { status: "empty", detail: "x" }, { status: "placeholder", detail: "x" }]) {
+    assert.equal(assess({ site }).score, 15); assert.equal(assess({ site }).level, "clear");
+    assert.equal(assess({ site, trusted: ["empresa.com"] }).score, 0);
+  }
+  for (const site of [null, undefined, { status: "error" }]) assert.equal(assess({ site }).level, "incomplete");
+  assert.equal(assess({ site: { status: "none" }, dns: { exists: false } }).score, 50); // no se suma dos veces
 });
 
 test("una consulta fallida nunca queda como limpia", () => {
