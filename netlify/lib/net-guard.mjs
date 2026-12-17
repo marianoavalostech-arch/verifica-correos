@@ -45,7 +45,7 @@ export function hostOf(url) {
 export function isInternalHost(host) {
   return (
     !host || host === "localhost" ||
-    /\.(localhost|local|internal)$/.test(host) ||
+    /\.(localhost|localdomain|local|internal|intranet|lan|home|corp|home\.arpa)$/.test(host) ||
     (!host.includes(".") && !host.includes(":")) ||
     isPrivateIp(host)
   );

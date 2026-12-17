@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { promises as dns } from "node:dns";
 import { isInternalHost, hostOf } from "../netlify/lib/net-guard.mjs";
 
 process.env.GOOGLE_SAFE_BROWSING_KEY = "prueba";
@@ -9,13 +10,13 @@ const SITE = "http://93.184.216.34/"; // IP pública: evita depender del DNS
 const redirect = (location) => new Response(null, { status: 302, headers: { location } });
 
 /** Ejecuta /check con las listas sin coincidencias y `site` como respuesta de los sitios. */
-async function check(t, urls, { site = () => new Response(""), gsb = {} } = {}) {
+async function check(t, urls, { site = () => new Response(""), gsb = {}, urlhaus = { query_status: "no_results" } } = {}) {
   const visited = [];
   const sent = [];
   const mock = t.mock.method(globalThis, "fetch", async (u, o) => {
     if (/safebrowsing|abuse\.ch/.test(u)) sent.push(decodeURIComponent(String(o.body)));
     if (u.includes("safebrowsing")) return Response.json(gsb);
-    if (u.includes("urlhaus")) return Response.json({ query_status: "no_results" });
+    if (u.includes("urlhaus")) return urlhaus ? Response.json(urlhaus) : new Response("", { status: 500 });
     if (u.includes("threatfox")) return Response.json({ query_status: "no_result" });
     visited.push(u);
     return site(u, o.method);
@@ -84,4 +85,44 @@ test("el correo que aparece en un salto no se reenvía", async (t) => {
   const j = await check(t, SITE, { site: (u) => (u === SITE ? redirect(SITE + "x?e=juan@empresa.com") : new Response("")) });
   assert.ok(!JSON.stringify([j.visited, j.sent, j.results]).includes("juan"));
   assert.ok(j.visited.includes(SITE + "x?e=usuario@example.com"));
+});
+
+// DNS simulado: los nombres que no están en la tabla no existen.
+const fakeDns = (t, table = {}) => t.mock.method(dns, "lookup", async (host) => {
+  if (/^[\d.]+$/.test(host)) return [{ address: host }];
+  if (table[host]) return [{ address: table[host] }];
+  throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
+});
+const LISTED = { query_status: "ok", threat: "malware_download" };
+
+test("un sitio dado de baja no se visita, pero se busca en las listas", async (t) => {
+  fakeDns(t);
+  const url = "http://caido.example/x";
+  const bad = await check(t, url, { urlhaus: LISTED });
+  assert.equal(bad.results[0].verdict, "dangerous"); assert.deepEqual(bad.visited, []);
+  const none = await check(t, url);
+  assert.equal(none.verdict, "unverified"); assert.equal(none.results[0].reason, "host");
+  assert.equal(none.results[0].notListed, true); assert.deepEqual(none.visited, []);
+  const failed = await check(t, url, { urlhaus: null });
+  assert.equal(failed.verdict, "unverified"); assert.equal(failed.results[0].notListed, undefined);
+  assert.deepEqual(failed.results[0].failedSources, ["URLhaus"]);
+});
+
+test("un salto hacia un sitio dado de baja también se busca en las listas", async (t) => {
+  fakeDns(t);
+  const site = () => redirect("http://caido.example/x");
+  assert.equal((await check(t, SITE, { site, urlhaus: LISTED })).verdict, "dangerous");
+  const j = await check(t, SITE, { site });
+  assert.equal(j.verdict, "unverified"); assert.equal(j.results[0].reason, "redirect");
+  assert.ok(j.sent.some((s) => s.includes("caido.example")));
+  assert.ok(!j.visited.some((u) => u.includes("caido")));
+});
+
+test("las direcciones internas no se visitan ni se envían a las listas", async (t) => {
+  fakeDns(t, { "interno.empresa.com": "10.0.0.5" });
+  for (const u of ["http://interno.empresa.com/a", "http://servidor.lan/a", "http://pc.corp/a", "http://router.home.arpa/a", "http://10.0.0.5/a"]) {
+    const j = await check(t, u, { urlhaus: LISTED });
+    assert.equal(j.verdict, "unverified", u); assert.equal(j.results[0].missing, undefined, u);
+    assert.deepEqual(j.visited, [], u); assert.ok(!j.sent.some((s) => s.includes(new URL(u).host)), u);
+  }
 });
