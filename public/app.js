@@ -248,6 +248,12 @@ Ingrese su contraseña y número de tarjeta para continuar.
 Atentamente,
 Banco Internacional de Seguridad`,
   url: "",
+  headers:
+`Received: from mail.envios.example (mail.envios.example [203.0.113.7]) by mx.miempresa.example; Mon, 14 Dec 2026 10:00:00 -0300
+Authentication-Results: mx.miempresa.example; spf=softfail smtp.mailfrom=envios.example; dkim=none; dmarc=none header.from=banco-seguro.tk
+From: "Banco Internacional de Seguridad" <soporte@banco-seguro.tk>
+Reply-To: banco.atencion.clientes@gmail.com
+Subject: URGENTE: Su cuenta ha sido suspendida`,
 };
 
 // ═══════════════════════════════════════════════════════
@@ -1059,12 +1065,18 @@ function analyzeBody(text) {
 // ═══════════════════════════════════════════════════════
 
 document.getElementById("analyzeBtn").addEventListener("click", async () => {
-  const sender  = document.getElementById("senderInput").value.trim();
-  const subject = document.getElementById("subjectInput").value.trim();
+  const headersResult = analyzeHeaders(document.getElementById("headersInput").value);
+  const typedSender = document.getElementById("senderInput").value.trim();
+  // El encabezado dice quién lo envió de verdad: vale más que lo escrito a mano.
+  const sender  = headersResult?.email || typedSender;
+  const subject = document.getElementById("subjectInput").value.trim() || headersResult?.subject || "";
+  if (headersResult?.email && typedSender && typedSender.toLowerCase() !== headersResult.email.toLowerCase()) {
+    headersResult.facts.push("El remitente que escribiste no coincide con el de los encabezados. Se analizó el de los encabezados.");
+  }
   const body    = document.getElementById("bodyInput").value.trim();
   const urlOnly = document.getElementById("urlInput").value.trim();
 
-  if (!sender && !subject && !body && !urlOnly) {
+  if (!headersResult && !sender && !subject && !body && !urlOnly) {
     const btn = document.getElementById("analyzeBtn");
     btn.style.background = "var(--warn)";
     document.getElementById("btnText").textContent = "Completa al menos un campo";
@@ -1146,6 +1158,12 @@ document.getElementById("analyzeBtn").addEventListener("click", async () => {
       urlsToCheck.length > 0 ? apiCheckUrls(urlsToCheck, useVT) : null,
     ]);
 
+    // Un dominio sano no dice nada si el correo no demostró salir de ahí.
+    if (senderResult && headersResult && !headersResult.verified) {
+      senderResult.safeLabel = "DOMINIO SIN SEÑALES";
+      senderResult.facts = ["Esto evalúa solo el dominio. Los encabezados no confirman que el correo haya salido de ahí."];
+    }
+
     // Separar respuesta válida de error del servidor (413, 403, 5xx, red…)
     const urlError  = urlResponse?.error || null;
     const urlResult = urlError ? null : urlResponse;
@@ -1160,7 +1178,7 @@ document.getElementById("analyzeBtn").addEventListener("click", async () => {
       ? await analyzeUrlHeuristics(allUrls, urlResult, redirectInfo, trackerInfo)
       : null;
 
-    renderResults({ senderResult, subjectResult, bodyResult, urlResult, urlError, allUrls, shorteners, trackerInfo, realUrlToTracker, spoofedUrls, redirectInfo, urlHeuristics });
+    renderResults({ headersResult, senderResult, subjectResult, bodyResult, urlResult, urlError, allUrls, shorteners, trackerInfo, realUrlToTracker, spoofedUrls, redirectInfo, urlHeuristics });
 
     setTimeout(() => {
       document.getElementById("results").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1178,6 +1196,7 @@ document.getElementById("exampleBtn").addEventListener("click", () => {
   document.getElementById("subjectInput").value = PHISHING_EXAMPLE.subject;
   document.getElementById("bodyInput").value    = PHISHING_EXAMPLE.body;
   document.getElementById("urlInput").value     = PHISHING_EXAMPLE.url;
+  document.getElementById("headersInput").value = PHISHING_EXAMPLE.headers;
   updateCharCounter();
 });
 
@@ -1522,7 +1541,7 @@ document.addEventListener("keydown", (e) => {
 
 // Botón limpiar
 document.getElementById("clearBtn").addEventListener("click", () => {
-  ["senderInput","subjectInput","bodyInput","urlInput"].forEach(id => {
+  ["headersInput","senderInput","subjectInput","bodyInput","urlInput"].forEach(id => {
     document.getElementById(id).value = "";
   });
   document.getElementById("vtToggle").checked = false;
@@ -1552,11 +1571,12 @@ document.getElementById("bodyInput").addEventListener("input", updateCharCounter
 //  Renderizado
 // ═══════════════════════════════════════════════════════
 
-function renderResults({ senderResult, subjectResult, bodyResult, urlResult, urlError, allUrls, shorteners, trackerInfo, realUrlToTracker, spoofedUrls, redirectInfo, urlHeuristics }) {
+function renderResults({ headersResult = null, senderResult, subjectResult, bodyResult, urlResult, urlError, allUrls, shorteners, trackerInfo, realUrlToTracker, spoofedUrls, redirectInfo, urlHeuristics }) {
   const container = document.getElementById("results");
   container.innerHTML = "";
 
   // Estado global
+  const headersState = headersResult?.state ?? null;
   const senderState  = senderResult?.state  ?? null;
   const subjectState = subjectResult?.state ?? null;
   const bodyState    = bodyResult?.state    ?? null;
@@ -1607,7 +1627,7 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
     shorteners.length === 0 && !trackerInfo?.size && !redirectInfo?.size && heuristicMax < 20;
   if (urlUnchecked && urlState !== "danger") urlState = "warn";
 
-  const states = [senderState, subjectState, bodyState, urlState].filter(Boolean);
+  const states = [headersState, senderState, subjectState, bodyState, urlState].filter(Boolean);
   const globalState =
     states.includes("danger") ? "danger" :
     states.includes("warn")   ? "warn"   :
@@ -1655,6 +1675,7 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
 
   // Puntaje de riesgo (máximo entre todas las dimensiones)
   const riskScore = Math.min(Math.max(
+    headersResult?.score ?? 0,
     senderResult?.score  ?? 0,
     subjectResult?.score ?? 0,
     bodyResult?.score    ?? 0,
@@ -1665,15 +1686,17 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
 
   // ¿El aviso se debe solo a controles que faltaron, sin ninguna señal de riesgo?
   const senderIncomplete = !!senderResult?.incomplete;
-  const onlyIncomplete = (urlIncomplete || senderIncomplete) &&
-    [senderIncomplete ? null : senderState, subjectState, bodyState, urlIncomplete ? null : urlState]
+  const headersIncomplete = !!headersResult?.incomplete;
+  const onlyIncomplete = (urlIncomplete || senderIncomplete || headersIncomplete) &&
+    [headersIncomplete ? null : headersState, senderIncomplete ? null : senderState, subjectState, bodyState, urlIncomplete ? null : urlState]
       .every(s => s !== "warn" && s !== "danger");
-  const pending = [senderIncomplete && "el remitente", urlIncomplete && "los enlaces"].filter(Boolean).join(" y ");
+  const pending = [headersIncomplete && "los encabezados", senderIncomplete && "el remitente", urlIncomplete && "los enlaces"]
+    .filter(Boolean).join(", ").replace(/, ([^,]*)$/, " y $1");
 
   // Guardar datos del análisis para generación de informes
   lastAnalysisData = {
     globalState, riskScore, urlState, urlIncomplete, onlyIncomplete,
-    senderResult, subjectResult, bodyResult,
+    headersResult, senderResult, subjectResult, bodyResult,
     urlResult, urlError, allUrls,
     shorteners: shorteners || [],
     trackerInfo: trackerInfo || new Map(),
@@ -1706,11 +1729,14 @@ function renderResults({ senderResult, subjectResult, bodyResult, urlResult, url
   container.appendChild(banner);
 
   // Secciones individuales
+  if (headersResult) {
+    container.appendChild(buildSenderSection(headersResult, "🧾", "Encabezados", "SIN SEÑALES"));
+  }
   if (subjectResult && subjectResult.issues.length > 0) {
     container.appendChild(buildSubjectSection(subjectResult));
   }
   if (senderResult) {
-    container.appendChild(buildSenderSection(senderResult));
+    container.appendChild(buildSenderSection(senderResult, "✉", "Remitente", senderResult.safeLabel));
   }
   if (bodyResult) {
     container.appendChild(buildBodySection(bodyResult));
@@ -1754,19 +1780,20 @@ function buildSubjectSection(s) {
   return section;
 }
 
-function buildSenderSection(s) {
-  const label = s.incomplete ? "INCOMPLETO" : s.state === "danger" ? "PELIGROSO" : s.state === "warn" ? "ALERTA" : "LIMPIO";
+/** Sección de remitente. También sirve para los encabezados, que tienen la misma forma. */
+function buildSenderSection(s, icon = "✉", title = "Remitente", safeLabel = "LIMPIO") {
+  const label = s.incomplete ? "INCOMPLETO" : s.state === "danger" ? "PELIGROSO" : s.state === "warn" ? "ALERTA" : safeLabel;
   const section = document.createElement("div");
   section.className = `result-section ${s.state}`;
   section.innerHTML = `
     <div class="section-title">
-      <div class="section-title-left"><span>✉</span><span>Remitente</span></div>
+      <div class="section-title-left"><span>${icon}</span><span>${title}</span></div>
       <span class="section-badge">${label}</span>
     </div>
     <div class="section-body">
       <div style="font-family:var(--mono);font-size:12px;word-break:break-all;
                   margin-bottom:${s.stats || s.issues.length ? '12px' : '0'}">
-        ${esc(s.email)}
+        ${esc(s.email || "Sin remitente")}
       </div>
       ${s.stats ? `
         <div class="sender-grid">
@@ -1780,6 +1807,8 @@ function buildSenderSection(s) {
         <ul class="issues-list">
           ${s.issues.map(i => `<li>${esc(i)}</li>`).join("")}
         </ul>` : ""}
+      ${(s.facts || []).map(f => `
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">ℹ ${esc(f)}</div>`).join("")}
       ${s.failed?.length ? `
         <div style="font-size:12px;color:var(--muted);margin-top:8px">
           ? No se pudo consultar: ${esc(s.failed.join(", "))}.
@@ -1906,12 +1935,14 @@ function buildHtmlReport(d) {
 
   let sectionsHtml = "";
 
-  // Remitente
-  if (d.senderResult) {
-    const s = d.senderResult;
+  // Encabezados y remitente: misma forma
+  for (const [title, s, safeLabel] of [
+    ["🧾 Encabezados", d.headersResult, "SIN SEÑALES"], ["✉ Remitente", d.senderResult, d.senderResult?.safeLabel || "LIMPIO"],
+  ]) {
+    if (!s) continue;
     const sc = { danger:"#dc2626", warn:"#d97706", safe:"#059669" }[s.state] || "#6b7280";
-    const sl = s.incomplete ? "INCOMPLETO" : { danger:"PELIGROSO", warn:"ALERTA", safe:"LIMPIO" }[s.state] || s.state.toUpperCase();
-    let bHtml = `<p style="font-family:monospace;font-size:13px;margin-bottom:12px;color:#1f2937;word-break:break-all">${esc(s.email)}</p>`;
+    const sl = s.incomplete ? "INCOMPLETO" : { danger:"PELIGROSO", warn:"ALERTA", safe:safeLabel }[s.state] || s.state.toUpperCase();
+    let bHtml = `<p style="font-family:monospace;font-size:13px;margin-bottom:12px;color:#1f2937;word-break:break-all">${esc(s.email || "Sin remitente")}</p>`;
     if (s.stats) {
       bHtml += `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px">` +
         s.stats.map(([l, v]) => `
@@ -1925,12 +1956,15 @@ function buildHtmlReport(d) {
         s.issues.map(i => `<li style="padding:5px 0;border-bottom:1px solid #f3f4f6;font-size:13px;line-height:1.45">
           <span style="color:${sc}">▸ </span>${esc(i)}</li>`).join("") + `</ul>`;
     } else if (!s.failed?.length) {
-      bHtml += `<p style="font-size:13px;color:#059669">✓ Sin señales de alerta en el remitente.</p>`;
+      bHtml += `<p style="font-size:13px;color:#059669">✓ Sin señales de alerta.</p>`;
+    }
+    for (const f of s.facts || []) {
+      bHtml += `<p style="font-size:13px;color:#6b7280;margin-top:8px">ℹ ${esc(f)}</p>`;
     }
     if (s.failed?.length) {
       bHtml += `<p style="font-size:13px;color:#6b7280;margin-top:8px">? No se pudo consultar: ${esc(s.failed.join(", "))}.</p>`;
     }
-    sectionsHtml += _buildHtmlSection("✉ Remitente", sl, sc, bHtml);
+    sectionsHtml += _buildHtmlSection(title, sl, sc, bHtml);
   }
 
   // Asunto
