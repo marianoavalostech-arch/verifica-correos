@@ -749,3 +749,8 @@
       .card { padding: 22px 16px; }
       .mode-tab { font-size: 12px; }
     }
+
+    /* ── Encabezados del correo ── */
+    #headersInput { min-height: 90px; font-size: 11px; }
+    .headers-help { margin-top: 6px; line-height: 1.6; }
+    .headers-help summary { cursor: pointer; color: var(--accent); }

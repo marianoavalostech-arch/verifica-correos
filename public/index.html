@@ -25,8 +25,26 @@
   <div id="panelEmail" role="tabpanel" aria-labelledby="tabEmail">
   <p class="subtitle">
     Completa los campos del correo sospechoso y analiza todo de una vez.
-    Se analizan remitente, asunto, cuerpo y enlaces.
+    Se analizan encabezados, remitente, asunto, cuerpo y enlaces.
   </p>
+
+  <!-- ── Encabezados ── -->
+  <div class="field-group">
+    <label class="field-label" for="headersInput">
+      🧾 Encabezados completos <span class="opt">opcional · detecta remitentes falsificados</span>
+    </label>
+    <textarea id="headersInput" maxlength="200000" spellcheck="false" autocomplete="off"
+      placeholder="Pega aquí el &quot;original&quot; o &quot;código fuente&quot; del correo."></textarea>
+    <div class="file-hint">
+      No se envían a ningún lado: se analizan en tu navegador. El remitente y el asunto se toman de aquí.
+      <details class="headers-help">
+        <summary>¿Cómo los consigo?</summary>
+        <strong>Gmail (en la computadora):</strong> abre el correo → ⋮ → <em>Mostrar original</em> → <em>Copiar en el portapapeles</em>.<br>
+        <strong>Outlook (web):</strong> abre el correo → ⋯ → <em>Ver</em> → <em>Ver origen del mensaje</em>, y copia todo.<br>
+        Un correo reenviado no sirve: tiene los encabezados de quien lo reenvió.
+      </details>
+    </div>
+  </div>
 
   <!-- ── Remitente ── -->
   <div class="field-group">
@@ -190,6 +208,7 @@
 <script src="/url-privacy.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/domain-core.js" defer></script>
+<script src="/headers.js" defer></script>
 <script src="/domains.js" defer></script>
 </body>
 </html>
