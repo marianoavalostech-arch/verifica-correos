@@ -131,6 +131,9 @@ Resultado: **DANGER — score 80/100** (amenaza +35, verificación +30, clic +15
 |---|---|---|
 | Cloudflare DoH | `cloudflare-dns.com/dns-query` | Registros MX, SPF, DMARC |
 | RDAP | `rdap.org/domain/<dominio>` | Antigüedad del dominio |
+| Directorio RDAP de IANA | `data.iana.org/rdap/dns.json` | Encontrar el registro de cada terminación si rdap.org falla |
+
+Si rdap.org no responde en 4 segundos, se le pregunta directo al registro de la terminación (ej. `.com` → Verisign). Si tampoco responde, la antigüedad figura como no consultada.
 
 RDAP responde con un redirect 302 al servidor del registro correspondiente (ej. `rdap.verisign.com`); por eso la CSP usa `connect-src https:` en lugar de una lista cerrada de dominios.
 

@@ -765,33 +765,56 @@ async function dnsHasDMARC(domain) {
   return false;
 }
 
+/** Lee una respuesta RDAP: edad en días, o null si no informa la fecha de alta. */
+async function readRdapAge(resp) {
+  const data = await resp.json();
+  const registered = (data.events || []).find((e) => e.eventAction === "registration")?.eventDate;
+  const ageDays = Math.floor((Date.now() - new Date(registered ?? NaN).getTime()) / 86_400_000);
+  return Number.isFinite(ageDays) ? ageDays : null;
+}
+
+/** fetch con tiempo límite, que también cubre la lectura de la respuesta. */
+async function fetchWithin(ms, url, read) {
+  const ctrl = new AbortController();
+  const tid  = setTimeout(() => ctrl.abort(), ms);
+  try { return await read(await fetch(url, { signal: ctrl.signal })); }
+  finally { clearTimeout(tid); }
+}
+
+// Directorio oficial de IANA: qué servidor RDAP atiende cada terminación. Se lee
+// en vivo, una vez por visita y solo si hace falta.
+let rdapDirectoryPromise = null;
+function loadRdapDirectory() {
+  return (rdapDirectoryPromise ??= fetchWithin(8000, "https://data.iana.org/rdap/dns.json", async (r) => {
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const map = new Map();
+    for (const [tlds, urls] of (await r.json()).services) {
+      const base = urls.find((u) => u.startsWith("https://"));
+      if (base) for (const tld of tlds) map.set(tld.toLowerCase(), base.replace(/\/?$/, "/"));
+    }
+    return map;
+  }).catch((err) => { rdapDirectoryPromise = null; throw err; })); // se reintenta la próxima vez
+}
+
 /**
- * Consulta la antigüedad del dominio vía RDAP (rdap.org bootstrap).
+ * Consulta la antigüedad del dominio vía RDAP. Primero en rdap.org y, si no
+ * responde, directo en el registro de la terminación (.com, .org, .ar…).
  * Devuelve la edad en días, o null si no se puede determinar.
  */
 async function rdapDomainAge(domain) {
+  const path = "domain/" + encodeURIComponent(domain);
   try {
-    const ctrl = new AbortController();
-    const tid  = setTimeout(() => ctrl.abort(), 8000);
-    let resp;
-    try {
-      resp = await fetch(
-        `https://rdap.org/domain/${encodeURIComponent(domain)}`,
-        { signal: ctrl.signal }
-      );
-    } finally {
-      clearTimeout(tid);
-    }
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    const regEvent = (data.events || []).find(
-      (e) => e.eventAction === "registration"
-    );
-    if (!regEvent?.eventDate) return null;
-    const ageDays = Math.floor(
-      (Date.now() - new Date(regEvent.eventDate).getTime()) / 86_400_000
-    );
-    return ageDays;
+    const answer = await fetchWithin(4000, "https://rdap.org/" + path, async (r) => {
+      if (r.ok) return { age: await readRdapAge(r) };
+      if (r.status === 404) return { age: null }; // respuesta definitiva: no hay datos
+      throw new Error("HTTP " + r.status);
+    });
+    return answer.age;
+  } catch { /* rdap.org no respondió: se prueba con el registro */ }
+  try {
+    const base = (await loadRdapDirectory()).get(domain.split(".").pop());
+    if (!base) return null;
+    return await fetchWithin(8000, base + path, (r) => (r.ok ? readRdapAge(r) : null));
   } catch { return null; }
 }
 
